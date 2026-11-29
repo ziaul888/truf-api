@@ -524,6 +524,8 @@ model SlotSettings {
   cashDepositEnabled      Boolean  @default(false)
   /// The deposit as a percent of the booking total, 1 to 100. The CHECK ("SlotSettings_cashDepositPercent_range") lives in the migration, which Prisma can't express.
   cashDepositPercent      Int      @default(30)
+  /// Hours before the first slot when a portal deposit booking must submit its balance. Zero disables it.
+  balanceDueHours         Int      @default(0)
   updatedAt               DateTime @updatedAt
 }
 
@@ -593,6 +595,8 @@ model Booking {
   dueDate                 DateTime?            @db.Date
   dueNote                 String?
   dueReminderSentAt       DateTime?
+  /// Deadline captured at checkout for a portal deposit booking with an outstanding balance.
+  balanceDueAt            DateTime?
   /// Staff only.
   notes                   String?
   stripeCheckoutSessionId String?              @unique
@@ -625,6 +629,7 @@ model Booking {
   @@index([slotId])
   @@index([customerId])
   @@index([seriesId])
+  @@index([balanceDueAt])
   @@index([status])
   @@index([createdAt])
 }

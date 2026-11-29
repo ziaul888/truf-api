@@ -25,6 +25,11 @@ import {
   type WalletMethod,
 } from './booking-rules.js';
 import { primaryOf, slotRowsOf, type BookingSlotRef } from './booking-slots.js';
+import { canKeepWithBalance, type publicBalanceOf } from './booking-balance.js';
+import {
+  cancellationDeadlineOf,
+  cancellationPaymentsOf,
+} from './booking-cancellation-details.js';
 import { refundOf, type RefundDto } from './refund-tracking.js';
 
 const STAFF = { select: { id: true, name: true } } as const;
@@ -114,6 +119,9 @@ export interface BookingDto {
   refund: RefundDto | null;
   /** The customer asked to cancel while their bKash / Nagad payment was under review ("Cancel requested"). */
   cancelRequestedAt: Date | null;
+  balanceDueAt?: Date | null;
+  canKeepWithBalance?: boolean;
+  balanceUnderReview?: boolean;
   /** Made by a repeat booking (`/admin/booking-series/:id`); null otherwise. */
   seriesId: string | null;
   ground: { id: string; name: string; sport: Sport };
@@ -205,6 +213,10 @@ export interface PublicBookingDto {
   due: number;
   createdAt: Date;
   cancelledAt: Date | null;
+  balance?: ReturnType<typeof publicBalanceOf>;
+  cancellation?: ReturnType<typeof cancellationPaymentsOf> & {
+    deadline: ReturnType<typeof cancellationDeadlineOf>;
+  };
   /** True when the customer can still cancel through the link (portal bookings outside the cutoff, not under review). */
   canCancel: boolean;
   /** The customer asked to cancel while the venue verifies their bKash / Nagad payment. */
@@ -236,9 +248,10 @@ const bookedSlotOf = (
 
 /** The latest wallet payment sent from the portal (staff-recorded ones have no sender number). */
 const walletPaymentOf = (b: BookingRow): WalletPaymentDto | null => {
-  const p = b.payments.findLast(
+  const eligible = b.payments.filter(
     (x) => isWalletMethod(x.method) && x.payerNumber !== null,
   );
+  const p = eligible.findLast((x) => x.status !== 'failed') ?? eligible.at(-1);
   return p && isWalletMethod(p.method)
     ? {
         method: p.method,
@@ -260,6 +273,12 @@ export const toBookingDto = (b: BookingRow): BookingDto => ({
   walletPayment: walletPaymentOf(b),
   refund: refundOf(b.payments),
   cancelRequestedAt: b.cancelRequestedAt,
+  balanceDueAt: b.balanceDueAt,
+  canKeepWithBalance: canKeepWithBalance(b),
+  balanceUnderReview:
+    b.balanceDueAt != null &&
+    b.confirmedAt != null &&
+    isUnderReview(b, b.payments),
   seriesId: b.seriesId,
   ground: { id: b.ground.id, name: b.ground.name, sport: b.ground.sport },
   slot: slotOf(primaryOf(b).slot),
@@ -323,6 +342,7 @@ export const toBookingDetailDto = (
  */
 export const customerCanPay = (b: BookingRow) =>
   b.status !== 'cancelled' &&
+  b.balanceDueAt == null &&
   dueOf(b, b.payments) > 0 &&
   !isUnderReview(b, b.payments) &&
   !(b.source === 'portal' && !b.payAtVenue && b.status === 'pending');
@@ -362,6 +382,7 @@ export const toPublicBookingDto = (
   canCancel: boolean,
   canPay: boolean,
   canRequestCancel = false,
+  cutoffHours?: number,
 ): PublicBookingDto => {
   const { id: _slotId, ...slot } = slotOf(primaryOf(b).slot);
   const slots = slotRowsOf(b)
@@ -401,7 +422,14 @@ export const toPublicBookingDto = (
     cancelledAt: b.cancelledAt,
     canCancel,
     canPay,
-    cancelRequested: b.cancelRequestedAt !== null,
+    cancelRequested:
+      b.cancelRequestedAt != null && isUnderReview(b, b.payments),
+    ...(cutoffHours !== undefined && {
+      cancellation: {
+        ...cancellationPaymentsOf(b),
+        deadline: cancellationDeadlineOf(b, cutoffHours),
+      },
+    }),
     canRequestCancel,
     emailed: !dashboardData.getStore() && b.contactEmail !== null,
   };

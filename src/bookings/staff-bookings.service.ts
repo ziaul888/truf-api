@@ -37,6 +37,7 @@ import {
   BOOKING_INCLUDE,
   toBookingDto,
   type BookingDto,
+  type BookingRow,
 } from './booking.dto.js';
 import {
   assertCanMarkNoShow,
@@ -45,6 +46,11 @@ import {
 } from './no-show-rules.js';
 import { claimSlots } from './checkout-slots.js';
 import { loadStaffSlots, staffSlotIds } from './staff-booking-slots.js';
+import {
+  balanceUnderReview,
+  canKeepWithBalance,
+  expiredBalance,
+} from './booking-balance.js';
 import { verifyWalletPayment } from './wallet-verification.js';
 import type {
   CancelBookingInput,
@@ -175,6 +181,10 @@ export class StaffBookingsService {
         });
       }),
     );
+    if (booking.balanceDueAt != null && booking.balanceDueAt <= new Date()) {
+      const expired = await this.cancellation.expireBalance(id);
+      if (expired) return this.dto(id);
+    }
     if (notifyCustomer) await this.notifier.confirmed(id);
     return this.dto(id);
   }
@@ -213,6 +223,13 @@ export class StaffBookingsService {
         'The customer is paying this booking by card. Wait for the card payment, or cancel it',
       );
     }
+    if (expiredBalance(booking)) {
+      throw new AppError(
+        'The balance payment deadline has passed',
+        409,
+        'BALANCE_DEADLINE_PASSED',
+      );
+    }
     const due = dueOf(booking, booking.payments);
     if (input.amount > due)
       throw exceedsDue(`Only ${due} is due on this booking`);
@@ -226,7 +243,14 @@ export class StaffBookingsService {
         ]);
         // From the status it was read in: a cancel that got in first wins (409, rolled back).
         const { count } = await tx.booking.updateMany({
-          where: { id, status: booking.status },
+          where: {
+            id,
+            status: booking.status,
+            ...(booking.balanceDueAt != null && {
+              updatedAt: booking.updatedAt,
+              balanceDueAt: { gt: new Date() },
+            }),
+          },
           data: {
             paymentStatus,
             ...(confirms && { status: 'confirmed', confirmedAt: new Date() }),
@@ -245,6 +269,41 @@ export class StaffBookingsService {
       }),
     );
     if (confirms) await this.notifier.confirmed(id);
+    return this.dto(id);
+  }
+
+  async keepWithBalance(actorId: string, id: string): Promise<BookingDto> {
+    const booking = await this.load(id);
+    const deadline = booking.balanceDueAt;
+    if (!deadline || !canKeepWithBalance(booking)) {
+      throw new AppError(
+        'Only a confirmed booking with an active balance deadline and a verified advance can be kept',
+        409,
+        'BALANCE_OVERRIDE_UNAVAILABLE',
+      );
+    }
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.booking.updateMany({
+        where: {
+          id,
+          deletedAt: null,
+          status: 'confirmed',
+          paymentStatus: 'partial',
+          updatedAt: booking.updatedAt,
+          balanceDueAt: { equals: deadline, gt: new Date() },
+        },
+        data: { balanceDueAt: null },
+      });
+      if (!count) throw bookingChanged();
+      await tx.bookingEvent.create({
+        data: {
+          bookingId: id,
+          type: 'confirmed',
+          userId: actorId,
+          detail: `Booking kept with balance due at the venue. Advance payment deadline removed (${deadline.toISOString()})`,
+        },
+      });
+    });
     return this.dto(id);
   }
 
@@ -270,15 +329,49 @@ export class StaffBookingsService {
     id: string,
     input: CancelBookingInput,
   ): Promise<BookingDto> {
-    await this.load(id);
+    const booking = await this.load(id);
+    if (
+      input.rejectWalletPayment &&
+      !input.verifyRequestedWallet &&
+      !booking.cancelRequestedAt &&
+      balanceUnderReview(booking)
+    ) {
+      return this.rejectBalance(actorId, booking, input.reason);
+    }
     await this.cancellation.cancel(id, {
       actorId,
       reason: input.reason,
       refund: input.refund,
       notify: input.notifyCustomer,
       rejectWallet: input.rejectWalletPayment,
+      ...(input.verifyRequestedWallet && { verifyRequestedWallet: true }),
     });
     return this.dto(id);
+  }
+
+  private async rejectBalance(
+    actorId: string,
+    booking: BookingRow,
+    reason?: string,
+  ) {
+    const wallet = pendingWalletPayment(booking.payments);
+    if (!wallet) throw bookingChanged();
+    await this.prisma.$transaction(async (tx) => {
+      const { count: failed } = await tx.payment.updateMany({
+        where: { id: wallet.id, status: 'pending' },
+        data: { status: 'failed', recordedById: actorId, note: reason },
+      });
+      if (!failed) throw bookingChanged();
+      const { count } = await tx.booking.updateMany({
+        where: { id: booking.id, status: 'pending', cancelRequestedAt: null },
+        data: { status: 'confirmed' },
+      });
+      if (!count) throw bookingChanged();
+    });
+    if (booking.balanceDueAt != null && booking.balanceDueAt <= new Date()) {
+      await this.cancellation.expireBalance(booking.id);
+    }
+    return this.dto(booking.id);
   }
 
   /**

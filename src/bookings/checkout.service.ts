@@ -1,3 +1,8 @@
+import {
+  BALANCE_MINIMUM_LEAD_MS,
+  balanceDeadlineOf,
+  balanceHoursOf,
+} from './booking-balance.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { AppError } from '../common/app-error.js';
@@ -88,6 +93,8 @@ export interface CheckoutOptions {
   maxSlotsPerBooking: number;
   /** A cash checkout also pays this percent of the total by bKash / Nagad (a deposit); null when there is no deposit. */
   cashDepositPercent: number | null;
+  balanceDueHours?: number;
+  balanceCheckoutMinimum?: { date: string; time: string };
 }
 
 const outsideWindow = (message: string) =>
@@ -127,6 +134,12 @@ export class CheckoutService {
   async options(): Promise<CheckoutOptions> {
     const settings = await this.settings.get();
     const { serviceFee, holdMinutes } = settings;
+    const balanceDueHours = balanceHoursOf(settings);
+    const minimum = venueNow(
+      new Date(
+        Date.now() + balanceDueHours * 3_600_000 + BALANCE_MINIMUM_LEAD_MS,
+      ),
+    );
     return {
       cardEnabled: portalCardOn(settings),
       cashEnabled: portalCashOn(settings),
@@ -136,6 +149,13 @@ export class CheckoutService {
       holdMinutes,
       maxSlotsPerBooking: slotLimitOf(settings),
       cashDepositPercent: cashDepositPercentOf(settings),
+      ...(balanceDueHours > 0 && {
+        balanceDueHours,
+        balanceCheckoutMinimum: {
+          date: minimum.date,
+          time: `${String(Math.floor(minimum.minutes / 60)).padStart(2, '0')}:${String(minimum.minutes % 60).padStart(2, '0')}`,
+        },
+      }),
     };
   }
 
@@ -322,6 +342,30 @@ export class CheckoutService {
     const amount = sumPrice(slots);
     const total = amount + settings.serviceFee;
     const primary = slots[0]!;
+    const deposit = cashDepositPercentOf(settings);
+    const balanceHours = balanceHoursOf(settings);
+    const balanceDueAt =
+      input.paymentMethod === 'cash' &&
+      deposit !== null &&
+      depositOf(total, deposit) < total &&
+      balanceHours > 0
+        ? balanceDeadlineOf(primary, balanceHours)
+        : null;
+    if (balanceDueAt && input.balanceDueHours !== balanceHours) {
+      throw new AppError(
+        'The balance rule changed. Reload checkout before sending a payment. If you already sent money, contact the venue.',
+        409,
+        'BALANCE_TERMS_CHANGED',
+      );
+    }
+    if (
+      balanceDueAt &&
+      balanceDueAt.getTime() <= Date.now() + BALANCE_MINIMUM_LEAD_MS
+    ) {
+      throw outsideWindow(
+        'This slot requires full payment. If you already sent a deposit, contact the venue.',
+      );
+    }
     const slotData =
       input.paymentMethod !== 'card'
         ? { status: 'booked' as const }
@@ -360,6 +404,7 @@ export class CheckoutService {
             serviceFee: settings.serviceFee,
             total,
             payAtVenue: input.paymentMethod === 'cash',
+            ...(balanceDueAt && { balanceDueAt }),
             bookingSlots: {
               create: slots.map((s) => ({
                 slotId: s.id,

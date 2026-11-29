@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { RequirePlanFeature } from '../platform/platform-plan-features.js';
 import { DashboardController } from '../auth/dashboard-controller.js';
-import { CurrentUser } from '../auth/auth.guard.js';
+import { CurrentUser, Roles } from '../auth/auth.guard.js';
 import type { AuthUser } from '../auth/auth.types.js';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe.js';
 import { IdParamSchema, type IdParam } from '../common/schemas.js';
@@ -98,6 +98,16 @@ export class AdminBookingsController {
     body: ConfirmBookingInput,
   ) {
     return this.staff.confirm(user.id, id, body);
+  }
+
+  @Post(':id/keep-with-balance')
+  @HttpCode(200)
+  @Roles('admin')
+  keepWithBalance(
+    @CurrentUser() user: AuthUser,
+    @Param(new ZodValidationPipe(IdParamSchema)) { id }: IdParam,
+  ) {
+    return this.staff.keepWithBalance(user.id, id);
   }
 
   /** Also the "Decline" action on the review queue. */

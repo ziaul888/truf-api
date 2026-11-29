@@ -1,9 +1,27 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  WalletBalanceSchema,
+  type WalletBalanceInput,
+} from '../bookings/bookings.schemas.js';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request } from 'express';
 import {
-  BookingTokenQuerySchema, CheckoutSchema, MyBookingsQuerySchema,
-  type BookingTokenQuery, type CheckoutInput, type MyBookingsQuery,
+  BookingTokenQuerySchema,
+  CheckoutSchema,
+  MyBookingsQuerySchema,
+  type BookingTokenQuery,
+  type CheckoutInput,
+  type MyBookingsQuery,
 } from '../bookings/bookings.schemas.js';
 import { BookingQueriesService } from '../bookings/booking-queries.service.js';
 import { CancelRequestService } from '../bookings/cancel-request.service.js';
@@ -41,7 +59,9 @@ export class TenantCheckoutController {
     @Body(new ZodValidationPipe(CheckoutSchema)) body: CheckoutInput,
   ) {
     return this.portal.run(slug, async () => {
-      const session = await this.customer.optional(req.cookies?.[TURF_CUSTOMER_COOKIE]);
+      const session = await this.customer.optional(
+        req.cookies?.[TURF_CUSTOMER_COOKIE],
+      );
       return this.checkout.start(body, checkoutPhone(session));
     });
   }
@@ -53,7 +73,9 @@ export class TenantCheckoutController {
     @Query(new ZodValidationPipe(MyBookingsQuerySchema)) query: MyBookingsQuery,
   ) {
     return this.portal.run(slug, async () => {
-      const session = await this.customer.authenticate(req.cookies?.[TURF_CUSTOMER_COOKIE]);
+      const session = await this.customer.authenticate(
+        req.cookies?.[TURF_CUSTOMER_COOKIE],
+      );
       return this.queries.listMine(session.phone, query);
     });
   }
@@ -62,9 +84,24 @@ export class TenantCheckoutController {
   booking(
     @Param('slug') slug: string,
     @Param(new ZodValidationPipe(IdParamSchema)) { id }: IdParam,
-    @Query(new ZodValidationPipe(BookingTokenQuerySchema)) { token }: BookingTokenQuery,
+    @Query(new ZodValidationPipe(BookingTokenQuerySchema))
+    { token }: BookingTokenQuery,
   ) {
     return this.portal.run(slug, () => this.queries.getPublic(id, token));
+  }
+
+  @Post('bookings/:id/balance')
+  @HttpCode(200)
+  submitBalance(
+    @Param('slug') slug: string,
+    @Param(new ZodValidationPipe(IdParamSchema)) { id }: IdParam,
+    @Query(new ZodValidationPipe(BookingTokenQuerySchema))
+    { token }: BookingTokenQuery,
+    @Body(new ZodValidationPipe(WalletBalanceSchema)) body: WalletBalanceInput,
+  ) {
+    return this.portal.run(slug, () =>
+      this.queries.submitBalance(id, token, body),
+    );
   }
 
   @Post('bookings/:id/cancel')
@@ -72,7 +109,8 @@ export class TenantCheckoutController {
   cancel(
     @Param('slug') slug: string,
     @Param(new ZodValidationPipe(IdParamSchema)) { id }: IdParam,
-    @Query(new ZodValidationPipe(BookingTokenQuerySchema)) { token }: BookingTokenQuery,
+    @Query(new ZodValidationPipe(BookingTokenQuerySchema))
+    { token }: BookingTokenQuery,
   ) {
     return this.portal.run(slug, () => this.queries.cancelPublic(id, token));
   }
@@ -82,7 +120,8 @@ export class TenantCheckoutController {
   requestCancel(
     @Param('slug') slug: string,
     @Param(new ZodValidationPipe(IdParamSchema)) { id }: IdParam,
-    @Query(new ZodValidationPipe(BookingTokenQuerySchema)) { token }: BookingTokenQuery,
+    @Query(new ZodValidationPipe(BookingTokenQuerySchema))
+    { token }: BookingTokenQuery,
   ) {
     return this.portal.run(slug, async () => {
       await this.cancelRequests.request(id, token);

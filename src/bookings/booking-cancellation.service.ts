@@ -9,6 +9,12 @@ import { StripeService } from '../payments/stripe.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SlotSettingsService } from '../slots/slot-settings.service.js';
 import { minutesUntil, venueNow } from '../slots/venue-time.js';
+import {
+  BALANCE_EXPIRED_REASON,
+  expiredBalance,
+  requiresAdvanceRefundOnExpiry,
+} from './booking-balance.js';
+import { verifyWalletPayment } from './wallet-verification.js';
 import { BookingNotifier } from './booking-notifier.service.js';
 import {
   bookingChanged,
@@ -18,6 +24,7 @@ import {
   methodName,
   paymentStatusOf,
   paymentUnderReview,
+  pendingWalletPayment,
 } from './booking-rules.js';
 import {
   liveSlots,
@@ -39,6 +46,7 @@ export interface CancelOptions {
   byCustomer?: boolean;
   /** Staff "Reject": only while a bKash / Nagad payment is still unverified (else 409 PAYMENT_ALREADY_HANDLED). */
   rejectWallet?: boolean;
+  verifyRequestedWallet?: boolean;
   /**
    * Staff blocking one booked slot: that slot ends blocked instead of available. The booking is still
    * cancelled whole (all or nothing), so its other slots become available.
@@ -51,6 +59,7 @@ export interface CancelOptions {
    * pending, so a payment landing at the same moment wins, and also after the slot has ended.
    */
   unpaidOnly?: boolean;
+  balanceExpiry?: boolean;
 }
 
 /** Refund ids by payment id (null for cash, bank transfer, bKash and Nagad, refunded by hand). */
@@ -73,6 +82,16 @@ export class BookingCancellationService {
     private readonly settings: SlotSettingsService,
   ) {}
 
+  expireBalance(bookingId: string) {
+    return this.cancel(bookingId, {
+      actorId: null,
+      reason: BALANCE_EXPIRED_REASON,
+      refund: false,
+      notify: true,
+      balanceExpiry: true,
+    });
+  }
+
   /** Returns false only for `unpaidOnly`, when the booking is no longer pending and was left alone. */
   async cancel(bookingId: string, opts: CancelOptions): Promise<boolean> {
     const booking = await this.prisma.booking.findUnique({
@@ -81,6 +100,9 @@ export class BookingCancellationService {
     });
     if (!booking || booking.deletedAt) throw bookingNotFound();
     if (opts.unpaidOnly && booking.status !== 'pending') return false;
+    if (opts.balanceExpiry && !expiredBalance(booking)) return false;
+    const refundOnExpiry =
+      opts.balanceExpiry && requiresAdvanceRefundOnExpiry(booking);
     if (opts.rejectWallet && !isUnderReview(booking, booking.payments)) {
       throw new AppError(
         'This payment was already verified or rejected. Reload the booking',
@@ -88,21 +110,23 @@ export class BookingCancellationService {
         'PAYMENT_ALREADY_HANDLED',
       );
     }
-    if (!opts.unpaidOnly) await this.assertCancellable(booking, opts);
+    if (!opts.unpaidOnly && !opts.balanceExpiry)
+      await this.assertCancellable(booking, opts);
 
-    const refunds: Refunds = opts.refund
-      ? await this.refund(booking.payments)
-      : new Map();
+    const refunds: Refunds =
+      opts.refund || opts.verifyRequestedWallet || refundOnExpiry
+        ? await this.refund(booking.payments)
+        : new Map();
     try {
       await this.prisma.$transaction((tx) =>
-        this.cancelInTx(tx, booking, opts, refunds),
+        this.resolveInTx(tx, booking, opts, refunds),
       );
     } catch (err) {
       // Stripe has already sent the money back: keep that on record even though the cancel failed.
       await this.keepStripeRefunds(booking, refunds, opts.actorId);
       // The system giving up on an unpaid checkout loses quietly to a payment that got in first.
       if (
-        opts.unpaidOnly &&
+        (opts.unpaidOnly || opts.balanceExpiry) &&
         err instanceof AppError &&
         err.code === 'BOOKING_CHANGED'
       )
@@ -110,9 +134,13 @@ export class BookingCancellationService {
       throw err;
     }
 
-    const refunded = booking.payments
-      .filter((p) => refunds.has(p.id))
-      .reduce((sum, p) => sum + p.amount, 0);
+    const refunded =
+      booking.payments
+        .filter((p) => refunds.has(p.id))
+        .reduce((sum, p) => sum + p.amount, 0) +
+      (opts.verifyRequestedWallet
+        ? (pendingWalletPayment(booking.payments)?.amount ?? 0)
+        : 0);
     if (opts.notify) {
       await this.notifier.cancelled(bookingId, {
         reason: opts.reason,
@@ -121,6 +149,32 @@ export class BookingCancellationService {
       });
     }
     return true;
+  }
+
+  private async resolveInTx(
+    tx: Prisma.TransactionClient,
+    booking: BookingRow,
+    opts: CancelOptions,
+    refunds: Refunds,
+  ) {
+    if (!opts.verifyRequestedWallet)
+      return this.cancelInTx(tx, booking, opts, refunds);
+    const wallet = pendingWalletPayment(booking.payments);
+    if (!wallet || !opts.actorId) throw bookingChanged();
+    await verifyWalletPayment(tx, booking, opts.actorId);
+    const received = { ...wallet, status: 'succeeded' as const };
+    const verified = {
+      ...booking,
+      payments: booking.payments.map((p) =>
+        p.id === wallet.id ? received : p,
+      ),
+    };
+    return this.cancelInTx(
+      tx,
+      verified,
+      opts,
+      new Map([...refunds, [wallet.id, null]]),
+    );
   }
 
   private async cancelInTx(
@@ -148,7 +202,15 @@ export class BookingCancellationService {
     );
     // Only from the status it was read in: a Verify that got in first wins (409, rolled back).
     const { count } = await tx.booking.updateMany({
-      where: { id: bookingId, status: booking.status },
+      where: {
+        id: bookingId,
+        status: booking.status,
+        ...(booking.balanceDueAt != null && {
+          updatedAt: booking.updatedAt,
+          paymentStatus: booking.paymentStatus,
+          balanceDueAt: booking.balanceDueAt,
+        }),
+      },
       data: {
         status: 'cancelled',
         cancelledAt: new Date(),
@@ -238,6 +300,21 @@ export class BookingCancellationService {
       throw paymentUnderReview(
         'Your payment is being verified. Ask the venue to cancel instead',
       );
+    if (opts.verifyRequestedWallet) {
+      if (
+        !opts.actorId ||
+        opts.rejectWallet ||
+        !underReview ||
+        bookingRequestClosed(b)
+      ) {
+        throw new AppError(
+          'This cancellation request is no longer open',
+          409,
+          'CANCEL_REQUEST_CLOSED',
+        );
+      }
+      return;
+    }
     // Every staff path (cancel, blocking the slot over it): an unverified payment is verified or rejected first.
     if (underReview && !opts.rejectWallet) {
       throw new AppError(
@@ -382,6 +459,9 @@ export class BookingCancellationService {
     await tx.bookingEvent.createMany({ data: events });
   }
 }
+
+const bookingRequestClosed = (b: BookingRow) =>
+  b.source !== 'portal' || b.cancelRequestedAt == null;
 
 /** bKash / Nagad payments staff never verified: they fail when the booking is cancelled. */
 const unverifiedOf = (b: BookingRow) =>

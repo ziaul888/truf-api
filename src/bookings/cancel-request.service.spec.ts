@@ -25,6 +25,7 @@ const bookingRow = (overrides: object = {}) => ({
   total: 6000,
   cancelRequestedAt: null,
   slot: { date: new Date('2026-10-29T00:00:00Z'), startHour: 18 },
+  bookingSlots: [],
   payments: [wallet],
   ...overrides,
 });

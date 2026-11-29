@@ -1,4 +1,5 @@
 import {
+  customerCanCancel,
   toBookingDto,
   toPublicBookingDto,
   type BookingRow,
@@ -122,6 +123,27 @@ describe('booking DTOs with several slots', () => {
     ]);
   });
 
+  it('uses the first slot and can show a cancellation deadline on the previous day', () => {
+    const early = row({
+      slot: slotAt('s-2', 18),
+      bookingSlots: [
+        { price: 1000, cancelledAt: null, slot: slotAt('s-2', 18) },
+        { price: 1000, cancelledAt: null, slot: slotAt('s-1', 1) },
+      ],
+    });
+    const dto = toPublicBookingDto(early, true, false, false, 2);
+    expect(dto.cancellation?.deadline).toMatchObject({
+      date: '2026-10-28',
+      time: '23:00',
+    });
+    expect(
+      customerCanCancel(early, { date: '2026-10-28', minutes: 1379 }, 2),
+    ).toBe(true);
+    expect(
+      customerCanCancel(early, { date: '2026-10-28', minutes: 1380 }, 2),
+    ).toBe(false);
+  });
+
   it('the public DTO has the same `slots` without slot ids', () => {
     const dto = toPublicBookingDto(multi, true, false);
     expect(dto.slot).not.toHaveProperty('id');
@@ -166,5 +188,50 @@ describe('booking DTO refund', () => {
     expect(
       toPublicBookingDto(row({ payments: [walletRefund] }), false, false),
     ).not.toHaveProperty('refund');
+  });
+
+  it('exposes amounts by method and status while withholding wallet and staff audit details', () => {
+    const sentAt = new Date('2026-10-30T04:00:00Z');
+    const dto = toPublicBookingDto(
+      row({
+        status: 'cancelled',
+        payments: [
+          { ...walletRefund, amount: 1000, status: 'succeeded' },
+          {
+            ...walletRefund,
+            amount: 1800,
+            reference: 'DONOTEXPOSE',
+            refundNote: 'staff note',
+          },
+          {
+            ...walletRefund,
+            amount: 2000,
+            reference: 'INTERNAL',
+            refundSentAt: sentAt,
+          },
+          { ...walletRefund, amount: 300, method: 'cash' },
+          {
+            ...walletRefund,
+            amount: 400,
+            refundSentAt: sentAt,
+            refundNote: 'Before refund tracking',
+          },
+        ],
+      }),
+      false,
+      false,
+      false,
+      2,
+    );
+    expect(dto.cancellation).toEqual({
+      deadline: null,
+      collected: [{ amount: 1000, method: 'bkash' }],
+      refunds: [
+        { amount: 1800, method: 'bkash', status: 'pending' },
+        { amount: 2000, method: 'bkash', status: 'sent' },
+        { amount: 300, method: 'cash', status: 'recorded' },
+        { amount: 400, method: 'bkash', status: 'recorded' },
+      ],
+    });
   });
 });

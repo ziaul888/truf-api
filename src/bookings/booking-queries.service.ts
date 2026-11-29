@@ -1,3 +1,7 @@
+import { assertBalanceSubmission, publicBalanceOf } from './booking-balance.js';
+import type { WalletBalanceInput } from './bookings.schemas.js';
+import { env } from '../config/env.js';
+import { dashboardData } from '../prisma/dashboard-data-context.js';
 import { Injectable } from '@nestjs/common';
 import type { Paginated } from '../common/schemas.js';
 import type { BookingStatus, Prisma } from '../generated/prisma/client.js';
@@ -17,9 +21,12 @@ import {
 import type { ListRefundBookingsQuery } from './refund-bookings.schemas.js';
 import {
   ABANDONED_CHECKOUT,
+  bookingChanged,
   bookingNotFound,
   confirmationUrl,
   isValidBookingToken,
+  dueOf,
+  withUniqueReference,
 } from './booking-rules.js';
 import {
   BOOKING_DETAIL_INCLUDE,
@@ -230,7 +237,9 @@ export class BookingQueriesService {
         customerCanCancel(b, now, cancellationCutoffHours),
         portalCardOn(settings) && customerCanPay(b),
         customerCanRequestCancel(b, now, cancellationCutoffHours),
+        cancellationCutoffHours,
       ),
+      balance: publicBalanceOf(b, settings),
       confirmationUrl: confirmationUrl(b.id),
     }));
     return { data, total, page: q.page, limit: q.limit };
@@ -250,12 +259,56 @@ export class BookingQueriesService {
     const settings = await this.settings.get();
     const { cancellationCutoffHours } = settings;
     const now = venueNow();
-    return toPublicBookingDto(
-      booking,
-      customerCanCancel(booking, now, cancellationCutoffHours),
-      portalCardOn(settings) && customerCanPay(booking),
-      customerCanRequestCancel(booking, now, cancellationCutoffHours),
+    return {
+      ...toPublicBookingDto(
+        booking,
+        customerCanCancel(booking, now, cancellationCutoffHours),
+        portalCardOn(settings) && customerCanPay(booking),
+        customerCanRequestCancel(booking, now, cancellationCutoffHours),
+        cancellationCutoffHours,
+      ),
+      balance: publicBalanceOf(booking, settings),
+    };
+  }
+
+  async submitBalance(
+    id: string,
+    token: string | undefined,
+    input: WalletBalanceInput,
+  ) {
+    if (!isValidBookingToken(id, token)) throw bookingNotFound();
+    const settings = await this.settings.get();
+    await withUniqueReference(() =>
+      this.prisma.$transaction(async (tx) => {
+        const booking = await tx.booking.findFirst({
+          where: { id, deletedAt: null },
+          include: BOOKING_INCLUDE,
+        });
+        if (!booking) throw bookingNotFound();
+        assertBalanceSubmission(booking, input.method, settings);
+        const { count } = await tx.booking.updateMany({
+          where: {
+            id,
+            status: 'confirmed',
+            updatedAt: booking.updatedAt,
+            balanceDueAt: { gt: new Date() },
+            cancelRequestedAt: null,
+          },
+          data: { status: 'pending' },
+        });
+        if (!count) throw bookingChanged();
+        await tx.payment.create({
+          data: {
+            ...input,
+            bookingId: id,
+            amount: dueOf(booking, booking.payments),
+            currency: dashboardData.getStore()?.currency ?? env.CURRENCY,
+            status: 'pending',
+          },
+        });
+      }),
     );
+    return this.getPublic(id, token);
   }
 
   /** Customer cancel through the signed link: full refund, slot freed, email sent. */

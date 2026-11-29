@@ -59,6 +59,32 @@ export function datesBetween(from: IsoDate, to: IsoDate): IsoDate[] {
 export const minutesUntil = (now: VenueNow, date: IsoDate, startHour: number) =>
   daysBetween(now.date, date) * 1440 + startHour * 60 - now.minutes;
 
+/** Venue-local deadline on the same wall clock used to determine eligibility. */
+export function venueSlotDeadline(
+  date: IsoDate,
+  startHour: number,
+  hoursBefore: number,
+  timeZone: string,
+) {
+  const localMinute = Math.round((startHour - hoursBefore) * 60);
+  const deadlineDate = addDays(date, Math.floor(localMinute / 1440));
+  const minute = ((localMinute % 1440) + 1440) % 1440;
+  const time = `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+  const guess = new Date(
+    venueDayStart(deadlineDate, timeZone).getTime() + minute * 60_000,
+  );
+  const offset = minutesUntil(
+    venueNow(guess, timeZone),
+    deadlineDate,
+    minute / 60,
+  );
+  return {
+    date: deadlineDate,
+    time,
+    at: new Date(guess.getTime() + offset * 60_000),
+  };
+}
+
 export const hasStarted = (now: VenueNow, date: IsoDate, startHour: number) =>
   minutesUntil(now, date, startHour) <= 0;
 

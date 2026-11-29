@@ -32,6 +32,11 @@ const when = (b: BookingRow) => {
 /** A cash booking whose deposit was verified: what was paid and what is left for the venue. */
 const balanceLines = (b: BookingRow) => {
   const due = dueOf(b, b.payments);
+  if (b.balanceDueAt && due > 0) {
+    return [
+      `Paid so far: ${money(paidOf(b.payments))}. Submit the remaining ${money(due)} through your booking link before ${b.balanceDueAt.toISOString()}.`,
+    ];
+  }
   return b.payAtVenue && paidOf(b.payments) > 0 && due > 0
     ? [
         `Paid so far: ${money(paidOf(b.payments))}. Please pay the remaining ${money(due)} in cash at the venue.`,
@@ -99,7 +104,7 @@ export class BookingNotifier {
         `Booking number: ${b.bookingNumber}`,
         `When: ${when(b)}`,
         wallet && b.payAtVenue
-          ? `We've received your ${methodName(wallet.method)} deposit of ${money(wallet.amount)} (TrxID ${wallet.reference}). The venue will verify it and confirm your booking. Please pay the remaining ${money(Math.max(b.total - wallet.amount, 0))} in cash at the venue.`
+          ? `We've received your ${methodName(wallet.method)} deposit of ${money(wallet.amount)} (TrxID ${wallet.reference}). The venue will verify it and confirm your booking. ${b.balanceDueAt ? 'Use your booking link for the balance deadline and payment.' : `Please pay the remaining ${money(Math.max(b.total - wallet.amount, 0))} in cash at the venue.`}`
           : wallet
             ? `We've received your ${methodName(wallet.method)} payment details for ${money(wallet.amount)} (TrxID ${wallet.reference}). The venue will verify the payment and confirm your booking.`
             : `Please pay ${money(b.total)} in cash at the venue.`,
@@ -123,7 +128,7 @@ export class BookingNotifier {
       ...(notice.reason ? [`Reason: ${notice.reason}`] : []),
       ...(notice.refunded > 0
         ? [
-            `A full refund of ${money(notice.refunded)} is on its way to your original payment method. It usually arrives within 5–10 working days.`,
+            `The booking has a refund of ${money(notice.refunded)}. See your receipt for the method and status: ${confirmationUrl(b.id)}`,
           ]
         : []),
       ...(notice.becauseBlocked

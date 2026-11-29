@@ -1,4 +1,8 @@
 import {
+  WalletBalanceSchema,
+  type WalletBalanceInput,
+} from './bookings.schemas.js';
+import {
   Body,
   Controller,
   Get,
@@ -96,6 +100,17 @@ export class PublicBookingsController {
     { token }: BookingTokenQuery,
   ) {
     return this.queries.getPublic(id, token);
+  }
+
+  @Post('bookings/:id/balance')
+  @HttpCode(200)
+  submitBalance(
+    @Param(new ZodValidationPipe(IdParamSchema)) { id }: IdParam,
+    @Query(new ZodValidationPipe(BookingTokenQuerySchema))
+    { token }: BookingTokenQuery,
+    @Body(new ZodValidationPipe(WalletBalanceSchema)) body: WalletBalanceInput,
+  ) {
+    return this.queries.submitBalance(id, token, body);
   }
 
   @Post('bookings/:id/cancel')

@@ -659,4 +659,46 @@ describe('BookingCancellationService', () => {
       setup(booking).service.cancel('b-1', { ...opts, byCustomer: true }),
     ).resolves.not.toThrow();
   });
+
+  it('does not free slots if verification cannot claim the wallet payment', async () => {
+    const { service, tx } = setup(
+      bookingRow({
+        status: 'pending',
+        cancelRequestedAt: NOW,
+        payments: [
+          payment({
+            method: 'nagad',
+            status: 'pending',
+            stripePaymentIntentId: null,
+          }),
+        ],
+      }),
+    );
+    tx.payment.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      service.cancel('b-1', { ...opts, verifyRequestedWallet: true }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(tx.booking.updateMany).not.toHaveBeenCalled();
+    expect(tx.slot.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('abandons the expiry if a confirmed booking changes during cancellation', async () => {
+    const { service, tx } = setup(
+      bookingRow({
+        balanceDueAt: NOW,
+        confirmedAt: new Date(NOW.getTime() - 60000),
+        paymentStatus: 'partial',
+        payments: [
+          payment({
+            method: 'bkash',
+            amount: 1800,
+            stripePaymentIntentId: null,
+          }),
+        ],
+      }),
+    );
+    tx.booking.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(service.expireBalance('b-1')).resolves.toBe(false);
+    expect(tx.slot.updateMany).not.toHaveBeenCalled();
+  });
 });

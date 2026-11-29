@@ -243,6 +243,7 @@ export const SlotSettingsSchema = z.object({
   cashDepositEnabled: z.boolean('cashDepositEnabled must be true or false'),
   /** The deposit, as a percent of the booking total. */
   cashDepositPercent: z.number().int('Must be a whole number').min(1).max(100),
+  balanceDueHours: z.number().int().min(0).max(168).optional(),
 });
 export type SlotSettings = z.infer<typeof SlotSettingsSchema>;
 

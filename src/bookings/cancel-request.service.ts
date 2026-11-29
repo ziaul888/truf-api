@@ -12,6 +12,7 @@ import {
   methodName,
   pendingWalletPayment,
 } from './booking-rules.js';
+import { primaryOf } from './booking-slots.js';
 import { BOOKING_INCLUDE } from './booking.dto.js';
 
 const alreadyRequested = () =>
@@ -48,9 +49,10 @@ export class CancelRequestService {
     });
     if (!b) throw bookingNotFound();
     const { cancellationCutoffHours } = await this.settings.get();
+    const { slot } = primaryOf(b);
     if (
       b.source !== 'portal' ||
-      minutesUntil(venueNow(), fromDbDate(b.slot.date), slotHour(b.slot)) <=
+      minutesUntil(venueNow(), fromDbDate(slot.date), slotHour(slot)) <=
         cancellationCutoffHours * 60
     ) {
       throw new AppError(

@@ -272,6 +272,55 @@ describe('bKash / Nagad under review (e2e)', () => {
       );
     });
 
+    it('verifies and cancels an open request once, then shows refund progress', async () => {
+      const id = await walletBooking(8);
+      const token = bookingToken(id);
+      await http()
+        .post(`${API}/bookings/${id}/cancel-request`)
+        .query({ token })
+        .expect(200);
+      const agent = await staff();
+      const actions = await Promise.all(
+        [1, 2].map(() =>
+          agent
+            .post(`${API}/admin/bookings/${id}/cancel`)
+            .send({ refund: true, verifyRequestedWallet: true }),
+        ),
+      );
+      expect(actions.map((action) => action.status).sort()).toEqual([200, 409]);
+      expect((await slotOf(id)).status).toBe('available');
+      const receipt = () =>
+        http().get(`${API}/bookings/${id}`).query({ token }).expect(200);
+      const before = (await receipt()).body.data;
+      expect(before).toMatchObject({
+        status: 'cancelled',
+        cancelRequested: false,
+      });
+      expect(before.cancellation.refunds).toEqual([
+        { amount: before.total, method: 'bkash', status: 'pending' },
+      ]);
+      const booking = (
+        await agent.get(`${API}/admin/bookings/${id}`).expect(200)
+      ).body.data;
+      expect(
+        booking.events.filter(
+          (event: { type: string }) => event.type === 'cancelled',
+        ),
+      ).toHaveLength(1);
+      expect(
+        booking.events.some(
+          (event: { type: string }) => event.type === 'confirmed',
+        ),
+      ).toBe(false);
+      await agent
+        .post(`${API}/admin/bookings/${id}/refund-sent`)
+        .send({})
+        .expect(200);
+      expect((await receipt()).body.data.cancellation.refunds).toEqual([
+        { amount: before.total, method: 'bkash', status: 'sent' },
+      ]);
+    });
+
     it('is refused inside the cutoff and when nothing is under review', async () => {
       const late = await walletBooking(7);
       const hour = Math.min(Math.floor(now.minutes / 60) + 1, 23);

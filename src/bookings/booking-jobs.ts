@@ -50,7 +50,15 @@ export class BookingJobs implements OnApplicationBootstrap, OnModuleDestroy {
   onApplicationBootstrap() {
     if (env.NODE_ENV === 'test') return;
     this.every(MINUTE_MS, () =>
-      trackJob('holdExpiry', () => this.releaseExpiredHolds()),
+      trackJob('holdExpiry', async () => {
+        const [holds, balances] = await Promise.allSettled([
+          this.releaseExpiredHolds(),
+          this.releaseAllExpiredBalances(),
+        ]);
+        if (holds.status === 'rejected') throw holds.reason;
+        if (balances.status === 'rejected') throw balances.reason;
+        return holds.value + balances.value;
+      }),
     );
     this.every(
       60 * MINUTE_MS,
@@ -136,6 +144,41 @@ export class BookingJobs implements OnApplicationBootstrap, OnModuleDestroy {
     });
   }
 
+  private async releaseAllExpiredBalances() {
+    let released = await this.releaseExpiredBalances();
+    await this.tenantDashboard?.forConfiguredTurfs(
+      'balance deadline expiry',
+      async () => {
+        released += await this.releaseExpiredBalances();
+      },
+    );
+    return released;
+  }
+
+  async releaseExpiredBalances(): Promise<number> {
+    const bookings = await this.prisma.booking.findMany({
+      where: {
+        status: 'confirmed',
+        paymentStatus: { in: ['partial', 'unpaid'] },
+        balanceDueAt: { lte: new Date() },
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+    let released = 0;
+    for (const { id } of bookings) {
+      try {
+        if (await this.cancellation.expireBalance(id)) released++;
+      } catch (error) {
+        this.logger.error(
+          `Could not expire the balance on booking ${id}`,
+          error,
+        );
+      }
+    }
+    return released;
+  }
+
   /** Confirmed bookings whose last slot has ended become completed (and can no longer be cancelled). */
   async completeEnded(): Promise<number> {
     const now = venueNow();
@@ -143,6 +186,7 @@ export class BookingJobs implements OnApplicationBootstrap, OnModuleDestroy {
       where: {
         status: 'confirmed',
         deletedAt: null,
+        OR: [{ balanceDueAt: null }, { paymentStatus: 'paid' }],
         slot: { date: { lte: toDbDate(now.date) } },
       },
       include: {

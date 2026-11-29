@@ -6,6 +6,7 @@ import type { App } from 'supertest/types';
 import { AppModule } from './../src/app.module.js';
 import { configureApp } from './../src/app.setup.js';
 import { hashPassword } from './../src/auth/password.js';
+import { BookingJobs } from './../src/bookings/booking-jobs.js';
 import { bookingToken } from './../src/bookings/booking-rules.js';
 import { EmailService } from './../src/email/email.service.js';
 import { StripeService } from './../src/payments/stripe.service.js';
@@ -29,6 +30,7 @@ const NAGAD = '+8801700000112';
 const today = venueNow().date;
 const d1 = addDays(today, 2);
 const d2 = addDays(today, 3);
+const balanceDate = addDays(today, 4);
 
 /** A fresh TrxID per call, so a second run never clashes with the first. */
 const trx = () => `T${randomBytes(5).toString('hex').toUpperCase()}`;
@@ -85,6 +87,7 @@ describe('cash booking deposit (e2e)', () => {
   const setSettings = (data: {
     cashDepositEnabled: boolean;
     cashDepositPercent?: number;
+    balanceDueHours?: number;
     bkashNumber?: string | null;
     nagadNumber?: string | null;
     serviceFee?: number;
@@ -97,6 +100,7 @@ describe('cash booking deposit (e2e)', () => {
       bkashNumber: BKASH,
       nagadNumber: NAGAD,
       cashDepositPercent: 30,
+      balanceDueHours: 0,
       ...data,
     };
     return prisma.slotSettings.upsert({
@@ -132,7 +136,7 @@ describe('cash booking deposit (e2e)', () => {
         },
       })
     ).id;
-    const slots = [d1, d2].flatMap((date) =>
+    const slots = [d1, d2, balanceDate].flatMap((date) =>
       [8, 9, 10, 11].map((startHour) => ({
         groundId,
         date: toDbDate(date),
@@ -162,6 +166,7 @@ describe('cash booking deposit (e2e)', () => {
       data: {
         cashDepositEnabled: false,
         cashDepositPercent: 30,
+        balanceDueHours: 0,
         bkashNumber: null,
         nagadNumber: null,
       },
@@ -200,8 +205,9 @@ describe('cash booking deposit (e2e)', () => {
     hour: number,
     extra: object,
     status: number,
+    phone = '01799011001',
   ) => {
-    const customer = await signInCustomer(app, '01799011001');
+    const customer = await signInCustomer(app, phone);
     return customer
       .post(`${API}/checkout`)
       .send({
@@ -210,7 +216,7 @@ describe('cash booking deposit (e2e)', () => {
         hour,
         customerName: 'Nusrat Jahan',
         customerEmail: 'nusrat@cash-deposit.test',
-        customerPhone: '01799011001',
+        customerPhone: phone,
         paymentMethod: 'cash',
         ...extra,
       })
@@ -570,6 +576,267 @@ describe('cash booking deposit (e2e)', () => {
         },
       });
       expect(open).toBe(2);
+    });
+  });
+
+  describe('balance deadline', () => {
+    const pastDeadline = () => new Date(Date.now() - 60_000);
+
+    it('releases an unpaid slot and keeps the verified advance', async () => {
+      await setSettings({ cashDepositEnabled: true, balanceDueHours: 4 });
+      const res = await cashCheckout(
+        balanceDate,
+        8,
+        deposit({ balanceDueHours: 4 }),
+        201,
+        '01799011018',
+      );
+      const id = res.body.data.bookingId;
+      const token = bookingToken(id);
+      const receipt = await http()
+        .get(`${API}/bookings/${id}`)
+        .query({ token })
+        .expect(200);
+      expect(receipt.body.data.balance).toMatchObject({
+        amount: 4200,
+        wallets: [],
+      });
+      const staff = await signIn(manager);
+      await staff
+        .post(`${API}/admin/bookings/${id}/confirm`)
+        .send({})
+        .expect(200);
+      await prisma.booking.update({
+        where: { id },
+        data: {
+          balanceDueAt: pastDeadline(),
+          confirmedAt: new Date(Date.now() - 120_000),
+        },
+      });
+      await http()
+        .post(`${API}/bookings/${id}/balance`)
+        .query({ token })
+        .send({ method: 'bkash', reference: trx(), payerNumber: '01811000111' })
+        .expect(409);
+      expect(await app.get(BookingJobs).releaseExpiredBalances()).toBe(1);
+      expect((await slotAt(balanceDate, 8)).status).toBe('available');
+      const { body } = await http()
+        .get(`${API}/bookings/${id}`)
+        .query({ token })
+        .expect(200);
+      expect(body.data).toMatchObject({
+        status: 'cancelled',
+        paid: 1800,
+        balance: { expired: true },
+        cancellation: {
+          collected: [{ method: 'bkash', amount: 1800 }],
+          refunds: [],
+        },
+      });
+      await (
+        await signIn(admin)
+      )
+        .post(`${API}/admin/bookings/${id}/keep-with-balance`)
+        .expect(409);
+      await cashCheckout(
+        balanceDate,
+        8,
+        deposit({ balanceDueHours: 4 }),
+        201,
+        '01799011018',
+      );
+    });
+
+    it('protects a timely balance submission while staff verify it', async () => {
+      await setSettings({ cashDepositEnabled: true, balanceDueHours: 4 });
+      const res = await cashCheckout(
+        balanceDate,
+        9,
+        deposit({ balanceDueHours: 4 }),
+        201,
+        '01799011019',
+      );
+      const id = res.body.data.bookingId;
+      const token = bookingToken(id);
+      const staff = await signIn(manager);
+      await staff
+        .post(`${API}/admin/bookings/${id}/confirm`)
+        .send({})
+        .expect(200);
+      const balanceBody = {
+        method: 'nagad',
+        reference: trx(),
+        payerNumber: '01811000111',
+      };
+      await http()
+        .post(`${API}/bookings/${id}/balance`)
+        .query({ token: 'wrong' })
+        .send(balanceBody)
+        .expect(404);
+      const submissions = await Promise.all(
+        [balanceBody, { ...balanceBody, reference: trx() }].map((data) =>
+          http()
+            .post(`${API}/bookings/${id}/balance`)
+            .query({ token })
+            .send(data),
+        ),
+      );
+      expect(submissions.map((submission) => submission.status).sort()).toEqual(
+        [200, 409],
+      );
+      expect(
+        submissions.find((submission) => submission.status === 200)?.body.data
+          .balance,
+      ).toMatchObject({ amount: 4200, underReview: true });
+      await prisma.booking.update({
+        where: { id },
+        data: { balanceDueAt: pastDeadline() },
+      });
+      await app.get(BookingJobs).releaseExpiredBalances();
+      expect((await slotAt(balanceDate, 9)).status).toBe('booked');
+      const verified = await staff
+        .post(`${API}/admin/bookings/${id}/confirm`)
+        .send({})
+        .expect(200);
+      expect(verified.body.data).toMatchObject({
+        status: 'confirmed',
+        paymentStatus: 'paid',
+        paid: 6000,
+      });
+    });
+
+    it('records an advance refund when staff first verify the deposit after the deadline', async () => {
+      await setSettings({ cashDepositEnabled: true, balanceDueHours: 4 });
+      const res = await cashCheckout(
+        balanceDate,
+        10,
+        deposit({ balanceDueHours: 4 }),
+        201,
+        '017990110110',
+      );
+      const id = res.body.data.bookingId;
+      await prisma.booking.update({
+        where: { id },
+        data: { balanceDueAt: pastDeadline() },
+      });
+      const staff = await signIn(manager);
+      const verified = await staff
+        .post(`${API}/admin/bookings/${id}/confirm`)
+        .send({})
+        .expect(200);
+      expect(verified.body.data).toMatchObject({
+        status: 'cancelled',
+        refund: { amount: 1800, sentAt: null },
+      });
+      expect((await slotAt(balanceDate, 10)).status).toBe('available');
+    });
+
+    it('lets an admin keep a partially paid booking and skips it during expiry', async () => {
+      await setSettings({ cashDepositEnabled: true, balanceDueHours: 4 });
+      const date = addDays(today, 5);
+      await prisma.slot.create({
+        data: { groundId, date: toDbDate(date), startHour: 8, price: 1000 },
+      });
+      const checkout = await cashCheckout(
+        date,
+        8,
+        deposit({ balanceDueHours: 4 }),
+        201,
+        '01799011025',
+      );
+      const id = checkout.body.data.bookingId;
+      const managerAgent = await signIn(manager);
+      const adminAgent = await signIn(admin);
+      const action = `${API}/admin/bookings/${id}/keep-with-balance`;
+      await adminAgent.post(action).expect(409);
+      const verified = await managerAgent
+        .post(`${API}/admin/bookings/${id}/confirm`)
+        .send({})
+        .expect(200);
+      expect(verified.body.data).toMatchObject({ canKeepWithBalance: true });
+      await managerAgent.post(action).expect(403);
+      const actions = await Promise.all([
+        adminAgent.post(action),
+        adminAgent.post(action),
+      ]);
+      expect(actions.map((action) => action.status).sort()).toEqual([200, 409]);
+      expect(
+        actions.find((action) => action.status === 200)?.body.data,
+      ).toMatchObject({
+        status: 'confirmed',
+        paymentStatus: 'partial',
+        paid: 1800,
+        due: 4200,
+        balanceDueAt: null,
+        canKeepWithBalance: false,
+      });
+      vi.useFakeTimers({
+        now: new Date(Date.parse(verified.body.data.balanceDueAt) + 60_000),
+        toFake: ['Date'],
+      });
+      try {
+        await app.get(BookingJobs).releaseExpiredBalances();
+      } finally {
+        vi.useRealTimers();
+      }
+      expect((await slotAt(date, 8)).status).toBe('booked');
+      const receipt = await http()
+        .get(`${API}/bookings/${id}`)
+        .query({ token: bookingToken(id) })
+        .expect(200);
+      expect(receipt.body.data).toMatchObject({
+        status: 'confirmed',
+        payAtVenue: true,
+        due: 4200,
+        balance: null,
+      });
+      const detail = await adminAgent
+        .get(`${API}/admin/bookings/${id}`)
+        .expect(200);
+      expect(
+        detail.body.data.events.filter((event: { detail: string | null }) =>
+          event.detail?.startsWith('Booking kept with balance due'),
+        ),
+      ).toHaveLength(1);
+    });
+
+    it('allows a corrected balance submission before the deadline after rejection', async () => {
+      await setSettings({ cashDepositEnabled: true, balanceDueHours: 4 });
+      const res = await cashCheckout(
+        balanceDate,
+        11,
+        deposit({ balanceDueHours: 4 }),
+        201,
+        '017990110111',
+      );
+      const id = res.body.data.bookingId;
+      const token = bookingToken(id);
+      const staff = await signIn(manager);
+      await staff
+        .post(`${API}/admin/bookings/${id}/confirm`)
+        .send({})
+        .expect(200);
+      const submit = () =>
+        http()
+          .post(`${API}/bookings/${id}/balance`)
+          .query({ token })
+          .send({
+            method: 'bkash',
+            reference: trx(),
+            payerNumber: '01811000111',
+          })
+          .expect(200);
+      await submit();
+      const rejected = await staff
+        .post(`${API}/admin/bookings/${id}/cancel`)
+        .send({ refund: false, rejectWalletPayment: true })
+        .expect(200);
+      expect(rejected.body.data).toMatchObject({
+        status: 'confirmed',
+        paid: 1800,
+      });
+      expect((await slotAt(balanceDate, 11)).status).toBe('booked');
+      await submit();
     });
   });
 });

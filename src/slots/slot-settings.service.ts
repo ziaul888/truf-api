@@ -26,6 +26,7 @@ export const DEFAULT_SLOT_SETTINGS: SlotSettings = {
   maxSlotsPerBooking: 4,
   cashDepositEnabled: false,
   cashDepositPercent: 30,
+  balanceDueHours: 0,
 };
 
 /** The single venue-wide row (id = 1). */
@@ -49,6 +50,7 @@ const toSettings = (row: SlotSettingsRow): SlotSettings => ({
   maxSlotsPerBooking: row.maxSlotsPerBooking,
   cashDepositEnabled: row.cashDepositEnabled,
   cashDepositPercent: row.cashDepositPercent,
+  balanceDueHours: row.balanceDueHours,
 });
 
 @Injectable()

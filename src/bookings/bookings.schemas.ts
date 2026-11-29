@@ -49,6 +49,13 @@ export const TrxIdSchema = z
   .toUpperCase()
   .regex(/^[A-Z0-9]{6,20}$/, 'Enter the TrxID: 6 to 20 letters and digits');
 
+export const WalletBalanceSchema = z.object({
+  method: oneOf(WALLET_METHODS, 'Wallet method'),
+  reference: TrxIdSchema,
+  payerNumber: PhoneSchema,
+});
+export type WalletBalanceInput = z.infer<typeof WalletBalanceSchema>;
+
 /** The optional TrxID staff may record, only for bKash and Nagad. */
 export const trxIdOnlyForWallets = (p: {
   method?: string;
@@ -127,6 +134,7 @@ export const CheckoutSchema = z.preprocess(
       payerNumber: PhoneSchema.optional(),
       /** Cash only, and only while the cash deposit is on (checked by the service, which reads the setting): the wallet the deposit was sent to. */
       depositMethod: oneOf(WALLET_METHODS, 'Deposit method').optional(),
+      balanceDueHours: z.number().int().min(1).max(168).optional(),
     })
     .superRefine((v, ctx) => {
       if (v.slots !== undefined && v.startHour !== undefined) {
@@ -327,6 +335,7 @@ export const ConfirmBookingSchema = z
 export type ConfirmBookingInput = z.infer<typeof ConfirmBookingSchema>;
 
 export const CancelBookingSchema = z.object({
+  verifyRequestedWallet: z.boolean().optional(),
   reason: note(500),
   refund: z.boolean('refund must be true or false'),
   notifyCustomer: z.boolean().default(true),
