@@ -521,4 +521,85 @@ describe('Refund tracking for bKash / Nagad (e2e)', () => {
       .expect(200);
     expect(res.body.data).not.toHaveProperty('refund');
   });
+
+  it('records each due wallet refund with its own reason and moves the booking out of To send after the final transfer', async () => {
+    const { id, agent } = await refundedWalletBooking(19);
+    const [bkash] = await payments(id);
+    const nagad = await prisma.payment.create({
+      data: {
+        bookingId: id,
+        method: 'nagad',
+        status: 'refunded',
+        amount: 1200,
+        currency: 'bdt',
+        payerNumber: '+8801811000188',
+        refundedAt: new Date(),
+      },
+    });
+    const path = `${API}/admin/bookings/${id}/refund-sent`;
+    const list = async (status: string, method?: string) => {
+      const { body } = await agent
+        .get(`${API}/admin/bookings/refunds`)
+        .query({ status, method, groundId })
+        .expect(200);
+      return body.data.data.find(
+        (booking: { id: string }) => booking.id === id,
+      );
+    };
+    expect((await list('due')).walletRefunds).toEqual([
+      expect.objectContaining({
+        paymentId: bkash!.id,
+        method: 'bkash',
+        amount: 6000,
+        sentAt: null,
+      }),
+      expect.objectContaining({
+        paymentId: nagad.id,
+        method: 'nagad',
+        amount: 1200,
+        payerNumber: '+8801811000188',
+        sentAt: null,
+      }),
+    ]);
+
+    await agent
+      .post(path)
+      .send({ paymentId: bkash!.id, note: '   ' })
+      .expect(400);
+    await agent
+      .post(path)
+      .send({ paymentId: bkash!.id, note: 'Rain cancellation' })
+      .expect(200);
+    await agent
+      .post(path)
+      .send({ paymentId: bkash!.id, note: 'Duplicate' })
+      .expect(409);
+    expect(await list('due', 'bkash')).toBeUndefined();
+    expect((await list('due', 'nagad')).refundSummary.dueAmount).toBe(1200);
+    expect((await list('due')).walletRefunds).toContainEqual(
+      expect.objectContaining({
+        paymentId: bkash!.id,
+        note: 'Rain cancellation',
+        sentAt: expect.any(String),
+      }),
+    );
+
+    await agent
+      .post(path)
+      .send({ paymentId: nagad.id, note: 'Remaining rain cancellation refund' })
+      .expect(200);
+    expect(await list('due')).toBeUndefined();
+    expect((await list('recorded')).walletRefunds).toContainEqual(
+      expect.objectContaining({
+        paymentId: nagad.id,
+        note: 'Remaining rain cancellation refund',
+        sentAt: expect.any(String),
+      }),
+    );
+    const receipt = await request(app.getHttpServer())
+      .get(`${API}/bookings/${id}`)
+      .query({ token: bookingToken(id) })
+      .expect(200);
+    expect(receipt.body.data).not.toHaveProperty('walletRefunds');
+  });
 });

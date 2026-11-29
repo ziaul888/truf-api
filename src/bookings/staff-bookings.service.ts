@@ -375,18 +375,22 @@ export class StaffBookingsService {
   }
 
   /**
-   * The bKash / Nagad money was paid back by hand: marks every refunded wallet payment of the booking still due as sent.
+   * Records one manual wallet refund by payment ID. Older clients can still record all due refunds.
    * Conditional on "not yet sent", so a double click records it once (the second gets 409 NO_REFUND_DUE).
    */
   async markRefundSent(
     actorId: string,
     id: string,
-    { note }: RefundSentInput,
+    { note, paymentId }: RefundSentInput,
   ): Promise<BookingDto> {
     await this.load(id);
     await this.prisma.$transaction(async (tx) => {
       const due = await tx.payment.findMany({
-        where: { bookingId: id, ...REFUND_DUE },
+        where: {
+          bookingId: id,
+          ...REFUND_DUE,
+          ...(paymentId && { id: paymentId }),
+        },
         select: { id: true, amount: true, method: true },
       });
       const { count } = await tx.payment.updateMany({
@@ -397,9 +401,9 @@ export class StaffBookingsService {
           refundNote: note || null,
         },
       });
-      if (count === 0)
+      if (count === 0 || count !== due.length)
         throw new AppError(
-          'No refund is due on this booking',
+          'That refund is no longer due. Refresh the booking to check its status',
           409,
           'NO_REFUND_DUE',
         );

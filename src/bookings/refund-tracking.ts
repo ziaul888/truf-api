@@ -42,6 +42,10 @@ export interface RefundDto {
   note: string | null;
 }
 
+export interface WalletRefundDto extends RefundDto {
+  paymentId: string;
+}
+
 export interface RefundPayment {
   method: PaymentMethod;
   status: PaymentStatus;
@@ -50,6 +54,27 @@ export interface RefundPayment {
   refundSentAt: Date | null;
   refundNote: string | null;
   refundSentBy: { name: string } | null;
+}
+
+/** One row per original transfer so staff can send the right amount to the right wallet. */
+export function walletRefundsOf(
+  payments: (RefundPayment & { id: string })[],
+): WalletRefundDto[] {
+  return payments.flatMap((payment) => {
+    if (payment.status !== 'refunded' || !isWalletMethod(payment.method))
+      return [];
+    return [
+      {
+        paymentId: payment.id,
+        amount: payment.amount,
+        method: payment.method,
+        payerNumber: payment.payerNumber,
+        sentAt: payment.refundSentAt?.toISOString() ?? null,
+        sentBy: payment.refundSentBy?.name ?? null,
+        note: payment.refundNote,
+      },
+    ];
+  });
 }
 
 /** The booking's manual refund, or null when it has no refunded bKash / Nagad payment. `payments` are oldest first. */

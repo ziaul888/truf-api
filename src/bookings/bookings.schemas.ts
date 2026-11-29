@@ -354,7 +354,15 @@ export const NoShowSchema = z.object({ reason: note(500) });
 export type NoShowInput = z.infer<typeof NoShowSchema>;
 
 /** "Refund sent": the money was paid back by hand (bKash / Nagad). The note is optional. */
-export const RefundSentSchema = z.object({ note: note(200) });
+export const RefundSentSchema = z
+  .object({
+    note: note(200),
+    paymentId: z.uuid('Invalid payment id').optional(),
+  })
+  .refine((input) => !input.paymentId || Boolean(input.note), {
+    path: ['note'],
+    message: 'Enter the refund reason',
+  });
 export type RefundSentInput = z.infer<typeof RefundSentSchema>;
 
 export const RecordPaymentSchema = z

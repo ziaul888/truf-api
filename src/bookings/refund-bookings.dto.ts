@@ -5,7 +5,11 @@ import {
   type BookingDto,
   type BookingRow,
 } from './booking.dto.js';
-import type { RefundPayment } from './refund-tracking.js';
+import {
+  walletRefundsOf,
+  type RefundPayment,
+  type WalletRefundDto,
+} from './refund-tracking.js';
 
 export interface RefundSummary {
   amount: number;
@@ -19,6 +23,7 @@ export interface RefundSummary {
 
 export interface RefundBookingDto extends BookingDto {
   refundSummary: RefundSummary;
+  walletRefunds: WalletRefundDto[];
 }
 type SummaryPayment = Pick<
   RefundPayment,
@@ -53,4 +58,5 @@ export function refundSummaryOf(payments: SummaryPayment[]): RefundSummary {
 export const toRefundBookingDto = (booking: BookingRow): RefundBookingDto => ({
   ...toBookingDto(booking),
   refundSummary: refundSummaryOf(booking.payments),
+  walletRefunds: walletRefundsOf(booking.payments),
 });

@@ -30,7 +30,12 @@ import {
   cancellationDeadlineOf,
   cancellationPaymentsOf,
 } from './booking-cancellation-details.js';
-import { refundOf, type RefundDto } from './refund-tracking.js';
+import {
+  refundOf,
+  walletRefundsOf,
+  type RefundDto,
+  type WalletRefundDto,
+} from './refund-tracking.js';
 
 const STAFF = { select: { id: true, name: true } } as const;
 const SLOT_SELECT = {
@@ -182,6 +187,7 @@ export interface BookingEventDto {
 export interface BookingDetailDto extends BookingDto {
   customer: BookingDto['customer'] & { totalBookings: number };
   payments: PaymentDto[];
+  walletRefunds: WalletRefundDto[];
   events: BookingEventDto[];
 }
 
@@ -312,6 +318,7 @@ export const toBookingDetailDto = (
 ): BookingDetailDto => ({
   ...toBookingDto(b),
   customer: { ...b.customer, totalBookings },
+  walletRefunds: walletRefundsOf(b.payments),
   payments: b.payments.map((p) => ({
     id: p.id,
     method: p.method,

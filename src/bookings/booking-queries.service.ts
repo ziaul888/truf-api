@@ -13,7 +13,7 @@ import { BookingCancellationService } from './booking-cancellation.service.js';
 import { BookingNotifier } from './booking-notifier.service.js';
 import { loadOwing, matchesDue, type DueFilter } from './booking-due.js';
 import { hasUpcomingSlot } from './booking-slots.js';
-import { REFUND_DUE_BOOKING } from './refund-tracking.js';
+import { REFUND_DUE, REFUND_DUE_BOOKING } from './refund-tracking.js';
 import {
   toRefundBookingDto,
   type RefundBookingDto,
@@ -130,7 +130,17 @@ export class BookingQueriesService {
       AND: [
         { payments: { some: refunded } },
         ...(status === 'due'
-          ? [REFUND_DUE_BOOKING]
+          ? [
+              {
+                ...REFUND_DUE_BOOKING,
+                payments: {
+                  some: {
+                    ...REFUND_DUE,
+                    ...(method && { AND: { method } }),
+                  },
+                },
+              },
+            ]
           : status === 'recorded'
             ? [{ NOT: REFUND_DUE_BOOKING }]
             : []),
