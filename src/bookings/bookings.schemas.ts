@@ -42,6 +42,19 @@ const startMinute = z.coerce
   .pipe(z.union([z.literal(0), z.literal(30)], 'Start minute must be 0 or 30'));
 const note = (max: number) => z.string().trim().max(max).optional();
 
+export const CheckoutOptionsQuerySchema = z
+  .object({
+    date: isoDate.optional(),
+    startTime: z
+      .string()
+      .regex(/^(?:[01]\d|2[0-3]):(?:00|30)$/)
+      .optional(),
+  })
+  .refine(({ date, startTime }) => Boolean(date) === Boolean(startTime), {
+    message: 'Provide both the slot date and start time',
+  });
+export type CheckoutOptionsQuery = z.infer<typeof CheckoutOptionsQuerySchema>;
+
 /** A bKash / Nagad transaction id: trimmed, uppercase, letters and digits, 6–20 characters. */
 export const TrxIdSchema = z
   .string('Enter the transaction ID (TrxID)')

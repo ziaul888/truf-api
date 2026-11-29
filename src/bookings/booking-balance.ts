@@ -26,15 +26,17 @@ export function balanceHoursOf(settings: SlotSettings): number {
   );
 }
 
-export function balanceDeadlineOf(slot: BookingRow['slot'], hours: number) {
+export function balanceDeadlineFor(
+  date: string,
+  startHour: number,
+  hours: number,
+) {
   const timeZone = dashboardData.getStore()?.timezone ?? env.VENUE_TIMEZONE;
-  return venueSlotDeadline(
-    fromDbDate(slot.date),
-    slotHour(slot),
-    hours,
-    timeZone,
-  ).at;
+  return venueSlotDeadline(date, startHour, hours, timeZone).at;
 }
+
+export const balanceDeadlineOf = (slot: BookingRow['slot'], hours: number) =>
+  balanceDeadlineFor(fromDbDate(slot.date), slotHour(slot), hours);
 
 export function canKeepWithBalance(b: BookingRow, now = new Date()) {
   return (

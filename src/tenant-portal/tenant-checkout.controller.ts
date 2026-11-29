@@ -17,10 +17,12 @@ import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request } from 'express';
 import {
   BookingTokenQuerySchema,
+  CheckoutOptionsQuerySchema,
   CheckoutSchema,
   MyBookingsQuerySchema,
   type BookingTokenQuery,
   type CheckoutInput,
+  type CheckoutOptionsQuery,
   type MyBookingsQuery,
 } from '../bookings/bookings.schemas.js';
 import { BookingQueriesService } from '../bookings/booking-queries.service.js';
@@ -46,8 +48,12 @@ export class TenantCheckoutController {
   ) {}
 
   @Get('checkout/options')
-  options(@Param('slug') slug: string) {
-    return this.portal.run(slug, () => this.checkout.options());
+  options(
+    @Param('slug') slug: string,
+    @Query(new ZodValidationPipe(CheckoutOptionsQuerySchema))
+    query: CheckoutOptionsQuery,
+  ) {
+    return this.portal.run(slug, () => this.checkout.options(query));
   }
 
   @Post('checkout')

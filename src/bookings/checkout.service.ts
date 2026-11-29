@@ -1,5 +1,6 @@
 import {
   BALANCE_MINIMUM_LEAD_MS,
+  balanceDeadlineFor,
   balanceDeadlineOf,
   balanceHoursOf,
 } from './booking-balance.js';
@@ -53,7 +54,10 @@ import {
   type WalletMethod,
 } from './booking-rules.js';
 import { spanOf, sumPrice, windowTimes } from './booking-slots.js';
-import type { CheckoutInput } from './bookings.schemas.js';
+import type {
+  CheckoutInput,
+  CheckoutOptionsQuery,
+} from './bookings.schemas.js';
 import { assertCanBookUnpaid } from './checkout-limits.js';
 import { claimSlots, requestedStarts, resolveSlots } from './checkout-slots.js';
 import { assertCashDepositInput } from './cash-deposit.js';
@@ -95,6 +99,8 @@ export interface CheckoutOptions {
   cashDepositPercent: number | null;
   balanceDueHours?: number;
   balanceCheckoutMinimum?: { date: string; time: string };
+  /** Last instant before which this selection can be booked using a deposit. */
+  bookingMoneyClosesAt?: string;
 }
 
 const outsideWindow = (message: string) =>
@@ -131,7 +137,10 @@ export class CheckoutService {
     private readonly notifier: BookingNotifier,
   ) {}
 
-  async options(): Promise<CheckoutOptions> {
+  async options({
+    date,
+    startTime,
+  }: CheckoutOptionsQuery = {}): Promise<CheckoutOptions> {
     const settings = await this.settings.get();
     const { serviceFee, holdMinutes } = settings;
     const balanceDueHours = balanceHoursOf(settings);
@@ -140,6 +149,14 @@ export class CheckoutService {
         Date.now() + balanceDueHours * 3_600_000 + BALANCE_MINIMUM_LEAD_MS,
       ),
     );
+    const cutoff =
+      date && startTime && balanceDueHours > 0
+        ? balanceDeadlineFor(
+            date,
+            Number(startTime.slice(0, 2)) + Number(startTime.slice(3)) / 60,
+            balanceDueHours,
+          ).getTime() - BALANCE_MINIMUM_LEAD_MS
+        : undefined;
     return {
       cardEnabled: portalCardOn(settings),
       cashEnabled: portalCashOn(settings),
@@ -149,6 +166,9 @@ export class CheckoutService {
       holdMinutes,
       maxSlotsPerBooking: slotLimitOf(settings),
       cashDepositPercent: cashDepositPercentOf(settings),
+      ...(cutoff !== undefined && {
+        bookingMoneyClosesAt: new Date(cutoff).toISOString(),
+      }),
       ...(balanceDueHours > 0 && {
         balanceDueHours,
         balanceCheckoutMinimum: {
@@ -362,8 +382,10 @@ export class CheckoutService {
       balanceDueAt &&
       balanceDueAt.getTime() <= Date.now() + BALANCE_MINIMUM_LEAD_MS
     ) {
-      throw outsideWindow(
+      throw new AppError(
         'This slot requires full payment. If you already sent a deposit, contact the venue.',
+        400,
+        'BOOKING_MONEY_WINDOW_CLOSED',
       );
     }
     const slotData =

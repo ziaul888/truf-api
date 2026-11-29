@@ -16,6 +16,7 @@ import {
 } from './booking-balance.js';
 import { verifyWalletPayment } from './wallet-verification.js';
 import { BookingNotifier } from './booking-notifier.service.js';
+import { portalWallets } from './portal-methods.js';
 import {
   bookingChanged,
   bookingNotFound,
@@ -102,7 +103,9 @@ export class BookingCancellationService {
     if (opts.unpaidOnly && booking.status !== 'pending') return false;
     if (opts.balanceExpiry && !expiredBalance(booking)) return false;
     const refundOnExpiry =
-      opts.balanceExpiry && requiresAdvanceRefundOnExpiry(booking);
+      opts.balanceExpiry &&
+      (requiresAdvanceRefundOnExpiry(booking) ||
+        portalWallets(await this.settings.get()).length === 0);
     if (opts.rejectWallet && !isUnderReview(booking, booking.payments)) {
       throw new AppError(
         'This payment was already verified or rejected. Reload the booking',
@@ -338,6 +341,12 @@ export class BookingCancellationService {
     }
     if (!opts.byCustomer) return;
     const { cancellationCutoffHours } = await this.settings.get();
+    if (expiredBalance(b))
+      throw new AppError(
+        'The balance payment deadline has passed. Refresh to check your booking status.',
+        409,
+        'BALANCE_DEADLINE_PASSED',
+      );
     // The cutoff counts from the earliest live slot.
     const window = windowOf(b);
     const started = minutesUntil(

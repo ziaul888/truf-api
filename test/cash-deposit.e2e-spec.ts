@@ -618,6 +618,18 @@ describe('cash booking deposit (e2e)', () => {
         .query({ token })
         .send({ method: 'bkash', reference: trx(), payerNumber: '01811000111' })
         .expect(409);
+      await http()
+        .get(`${API}/bookings/${id}`)
+        .query({ token })
+        .expect(200)
+        .expect(({ body }) => expect(body.data.canCancel).toBe(false));
+      await http()
+        .post(`${API}/bookings/${id}/cancel`)
+        .query({ token })
+        .expect(409)
+        .expect(({ body }) =>
+          expect(body.code).toBe('BALANCE_DEADLINE_PASSED'),
+        );
       expect(await app.get(BookingJobs).releaseExpiredBalances()).toBe(1);
       expect((await slotAt(balanceDate, 8)).status).toBe('available');
       const { body } = await http()
@@ -645,6 +657,77 @@ describe('cash booking deposit (e2e)', () => {
         201,
         '01799011018',
       );
+    });
+
+    it('releases the slot and queues the advance refund if all wallet channels are unavailable', async () => {
+      await setSettings({ cashDepositEnabled: true, balanceDueHours: 4 });
+      const date = addDays(today, 6);
+      await prisma.slot.create({
+        data: { groundId, date: toDbDate(date), startHour: 8, price: 1000 },
+      });
+      const { body } = await cashCheckout(
+        date,
+        8,
+        deposit({ balanceDueHours: 4 }),
+        201,
+        '01799011026',
+      );
+      const id = body.data.bookingId;
+      const staff = await signIn(manager);
+      await staff
+        .post(`${API}/admin/bookings/${id}/confirm`)
+        .send({})
+        .expect(200);
+      await setSettings({
+        cashDepositEnabled: true,
+        balanceDueHours: 4,
+        bkashNumber: null,
+        nagadNumber: null,
+      });
+      await prisma.booking.update({
+        where: { id },
+        data: {
+          balanceDueAt: pastDeadline(),
+          confirmedAt: new Date(Date.now() - 120_000),
+        },
+      });
+      expect(await app.get(BookingJobs).releaseExpiredBalances()).toBe(1);
+      expect((await slotAt(date, 8)).status).toBe('available');
+      const receipt = await http()
+        .get(`${API}/bookings/${id}`)
+        .query({ token: bookingToken(id) })
+        .expect(200);
+      expect(receipt.body.data).toMatchObject({
+        status: 'cancelled',
+        balance: { expired: true },
+        cancellation: {
+          refunds: [{ method: 'bkash', amount: 1800, status: 'pending' }],
+        },
+      });
+    });
+
+    it('publishes the exact deposit cutoff for a slot and rejects a deposit at that instant', async () => {
+      await setSettings({ cashDepositEnabled: true, balanceDueHours: 4 });
+      const startTime = '10:00';
+      const { body } = await http()
+        .get(`${API}/checkout/options`)
+        .query({ date: balanceDate, startTime })
+        .expect(200);
+      const cutoff = new Date(body.data.bookingMoneyClosesAt);
+      vi.useFakeTimers({ now: cutoff, toFake: ['Date'] });
+      try {
+        const rejected = await cashCheckout(
+          balanceDate,
+          10,
+          deposit({ balanceDueHours: 4 }),
+          400,
+          '01799011027',
+        );
+        expect(rejected.body.code).toBe('BOOKING_MONEY_WINDOW_CLOSED');
+        expect((await slotAt(balanceDate, 10)).status).toBe('available');
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('protects a timely balance submission while staff verify it', async () => {

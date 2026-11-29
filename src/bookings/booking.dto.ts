@@ -25,7 +25,11 @@ import {
   type WalletMethod,
 } from './booking-rules.js';
 import { primaryOf, slotRowsOf, type BookingSlotRef } from './booking-slots.js';
-import { canKeepWithBalance, type publicBalanceOf } from './booking-balance.js';
+import {
+  canKeepWithBalance,
+  expiredBalance,
+  type publicBalanceOf,
+} from './booking-balance.js';
 import {
   cancellationDeadlineOf,
   cancellationPaymentsOf,
@@ -370,6 +374,7 @@ export const customerCanCancel = (
 ) =>
   b.source === 'portal' &&
   (b.status === 'confirmed' || b.status === 'pending') &&
+  !expiredBalance(b) &&
   !isUnderReview(b, b.payments) &&
   outsideCutoff(b, now, cutoffHours);
 

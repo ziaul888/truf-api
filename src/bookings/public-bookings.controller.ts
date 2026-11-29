@@ -26,9 +26,11 @@ import { BookingQueriesService } from './booking-queries.service.js';
 import { CancelRequestService } from './cancel-request.service.js';
 import {
   BookingTokenQuerySchema,
+  CheckoutOptionsQuerySchema,
   CheckoutSchema,
   type BookingTokenQuery,
   type CheckoutInput,
+  type CheckoutOptionsQuery,
 } from './bookings.schemas.js';
 import { CheckoutThrottlerGuard } from './checkout-throttler.guard.js';
 import { CheckoutService } from './checkout.service.js';
@@ -47,8 +49,11 @@ export class PublicBookingsController {
 
   /** Whether "pay at the venue" is offered, and the service fee to show. */
   @Get('checkout/options')
-  options() {
-    return this.checkout.options();
+  options(
+    @Query(new ZodValidationPipe(CheckoutOptionsQuerySchema))
+    query: CheckoutOptionsQuery,
+  ) {
+    return this.checkout.options(query);
   }
 
   /**
