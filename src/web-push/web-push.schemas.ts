@@ -10,7 +10,8 @@ const endpoint = z
       return false;
     return (
       (url.hostname === 'fcm.googleapis.com' &&
-        url.pathname.startsWith('/fcm/send/')) ||
+        (url.pathname.startsWith('/wp/') ||
+          url.pathname.startsWith('/fcm/send/'))) ||
       url.hostname === 'updates.push.services.mozilla.com' ||
       url.hostname.endsWith('.push.apple.com') ||
       url.hostname.endsWith('.notify.windows.com')

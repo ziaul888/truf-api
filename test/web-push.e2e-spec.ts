@@ -21,7 +21,8 @@ vi.mock('web-push', () => ({ default: { sendNotification } }));
 const push = '/api/v1/customer/push';
 const staffPush = '/api/v1/admin/push';
 const keys = { auth: 'A'.repeat(22), p256dh: 'A'.repeat(87) };
-const endpoint = () => `https://fcm.googleapis.com/fcm/send/${randomUUID()}`;
+const endpoint = (path = 'wp') =>
+  `https://fcm.googleapis.com/${path}/${randomUUID()}`;
 
 describe('Direct Web Push', () => {
   let app: INestApplication;
@@ -162,7 +163,7 @@ describe('Direct Web Push', () => {
     const staff = request.agent(server);
     await staff.post('/api/v1/admin/auth/login').send(credentials).expect(200);
     notificationEndpoint = endpoint();
-    otherEndpoint = endpoint();
+    otherEndpoint = endpoint('fcm/send');
     staffEndpoint = endpoint();
 
     await request(server).get(push).expect(401);
