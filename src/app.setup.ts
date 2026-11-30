@@ -25,6 +25,8 @@ export function configureApp(app: INestApplication) {
       '/api/v1/turfs',
       '/api/v1/admin/auth',
       '/api/v1/customer/auth',
+      '/api/v1/customer/push',
+      '/api/v1/admin/push',
     ],
     (_req: Request, res: Response, next: NextFunction) => {
       res.setHeader('Cache-Control', 'private, no-store');

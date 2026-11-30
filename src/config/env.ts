@@ -60,6 +60,18 @@ const EnvSchema = z
       .string()
       .startsWith('whsec_', 'must be a Stripe webhook secret (whsec_…)')
       .optional(),
+    VAPID_SUBJECT: z
+      .string()
+      .regex(/^(https:\/\/|mailto:)/)
+      .optional(),
+    VAPID_PUBLIC_KEY: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{87}$/)
+      .optional(),
+    VAPID_PRIVATE_KEY: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{43}$/)
+      .optional(),
     /** Prefer Resend for email when its API key is configured. */
     RESEND_API_KEY: z.string().trim().optional(),
     SENDGRID_API_KEY: z.string().optional(),

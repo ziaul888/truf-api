@@ -1003,3 +1003,37 @@ model OwnerInvitation {
   @@index([membershipId, createdAt])
   @@index([expiresAt])
 }
+
+enum WebPushAudience {
+  customer
+  staff
+}
+
+/// Kept in the public schema, with the empty tenant ID reserved for the legacy venue.
+model WebPushSubscription {
+  id        String          @id @default(uuid())
+  tenantId  String
+  audience  WebPushAudience
+  userId    String
+  version   String
+  endpoint  String
+  auth      String
+  p256dh    String
+  enabledAt DateTime        @default(now())
+  deliveries WebPushDelivery[]
+
+  @@unique([tenantId, audience, endpoint])
+  @@index([tenantId, audience, userId])
+}
+
+model WebPushDelivery {
+  subscriptionId String
+  eventKey       String
+  retryAt        DateTime
+  expiresAt      DateTime
+  sentAt         DateTime?
+  subscription   WebPushSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@id([subscriptionId, eventKey])
+  @@index([expiresAt])
+}

@@ -32,7 +32,9 @@ export class TenantDashboardDatabase implements OnModuleDestroy {
   }
 
   async run<T>(
-    tenant: Pick<TenantUser['tenant'], 'id' | 'timezone' | 'currency'> & { slug?: string },
+    tenant: Pick<TenantUser['tenant'], 'id' | 'timezone' | 'currency'> & {
+      slug?: string;
+    },
     work: (settings: SlotSettings) => Promise<T>,
   ): Promise<T> {
     const [setup, [{ schema }]] = await Promise.all([
@@ -72,11 +74,17 @@ export class TenantDashboardDatabase implements OnModuleDestroy {
   async forConfiguredTurfs(
     job: string,
     work: (settings: SlotSettings) => Promise<void>,
+    tenantIds?: string[],
   ) {
     const turfs = await this.db.tenant.findMany({
-      where: { status: { in: ['draft', 'active'] }, setup: { isNot: null } },
+      where: {
+        status: { in: ['draft', 'active'] },
+        setup: { isNot: null },
+        ...(tenantIds && { id: { in: tenantIds } }),
+      },
       select: {
         id: true,
+        slug: true,
         timezone: true,
         currency: true,
         setup: { select: { data: true } },
