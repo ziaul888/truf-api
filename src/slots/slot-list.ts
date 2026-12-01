@@ -1,3 +1,4 @@
+import { displaySlotPrice, priceSlots } from './slot-discounts.js';
 import type { Prisma, SlotStatus } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { SLOT_INCLUDE, toSlotDto } from './slot.dto.js';
@@ -120,8 +121,17 @@ export async function listAdminSlots(
     stats.total += _count._all;
   }
   stats.available -= past;
+  const priced = new Map(
+    (
+      await priceSlots(
+        db,
+        rows.filter((row) => row.status === 'available'),
+      )
+    ).map((row) => [row.id, displaySlotPrice(row)]),
+  );
   const data = rows.map((row) => ({
     ...toSlotDto(row),
+    ...priced.get(row.id),
     hasStarted: hasStarted(now, fromDbDate(row.date), slotHour(row)),
   }));
   return { data, total, page, limit, stats };

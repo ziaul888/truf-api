@@ -1,4 +1,9 @@
 import {
+  assertAcceptedPrice,
+  lockAvailableSlots,
+  priceSlots,
+} from '../slots/slot-discounts.js';
+import {
   BALANCE_MINIMUM_LEAD_MS,
   balanceDeadlineFor,
   balanceDeadlineOf,
@@ -210,7 +215,7 @@ export class CheckoutService {
     for (const slot of slots) assertBookable(slot, input.date, settings);
     assertDayOpen(ground, input.date);
 
-    const bookingId = await this.reserve(
+    const { bookingId, total } = await this.reserve(
       input,
       ground,
       slots,
@@ -227,7 +232,7 @@ export class CheckoutService {
         confirmationUrl: confirmationUrl(bookingId),
       };
     }
-    return this.startCard(bookingId, input, ground, slots, settings);
+    return this.startCard(bookingId, input, ground, slots, total);
   }
 
   /** Opens the Stripe session for a held booking; if that fails the slots go back straight away. */
@@ -236,13 +241,13 @@ export class CheckoutService {
     input: CheckoutInput,
     ground: Ground,
     slots: Slot[],
-    settings: SlotSettings,
+    total: number,
   ): Promise<CheckoutResult> {
     const { startTime, endTime } = windowTimes(spanOf(slots));
     try {
       const session = await this.stripe.createCheckoutSession({
         bookingId,
-        total: sumPrice(slots) + settings.serviceFee,
+        total,
         customerEmail: input.customerEmail,
         description: `${ground.name}, ${input.date} ${startTime}–${endTime}`,
         successUrl: `${env.PUBLIC_APP_URL}/confirmation/${bookingId}?token=${bookingToken(bookingId)}`,
@@ -354,50 +359,61 @@ export class CheckoutService {
   private reserve(
     input: CheckoutInput,
     ground: Ground,
-    slots: Slot[],
+    selected: Slot[],
     settings: SlotSettings,
     verified: boolean,
-  ): Promise<string> {
+  ): Promise<{ bookingId: string; total: number }> {
     const bookingId = randomUUID();
-    const amount = sumPrice(slots);
-    const total = amount + settings.serviceFee;
-    const primary = slots[0]!;
-    const deposit = cashDepositPercentOf(settings);
-    const balanceHours = balanceHoursOf(settings);
-    const balanceDueAt =
-      input.paymentMethod === 'cash' &&
-      deposit !== null &&
-      depositOf(total, deposit) < total &&
-      balanceHours > 0
-        ? balanceDeadlineOf(primary, balanceHours)
-        : null;
-    if (balanceDueAt && input.balanceDueHours !== balanceHours) {
-      throw new AppError(
-        'The balance rule changed. Reload checkout before sending a payment. If you already sent money, contact the venue.',
-        409,
-        'BALANCE_TERMS_CHANGED',
-      );
-    }
-    if (
-      balanceDueAt &&
-      balanceDueAt.getTime() <= Date.now() + BALANCE_MINIMUM_LEAD_MS
-    ) {
-      throw new AppError(
-        'This slot requires full payment. If you already sent a deposit, contact the venue.',
-        400,
-        'BOOKING_MONEY_WINDOW_CLOSED',
-      );
-    }
-    const slotData =
-      input.paymentMethod !== 'card'
-        ? { status: 'booked' as const }
-        : {
-            status: 'held' as const,
-            heldUntil: new Date(Date.now() + settings.holdMinutes * 60_000),
-            heldByBookingId: bookingId,
-          };
     return withBookingNumber((bookingNumber) =>
       this.prisma.$transaction(async (tx) => {
+        const locked = await lockAvailableSlots(
+          tx,
+          selected.map((slot) => slot.id),
+        );
+        const byId = new Map(locked.map((slot) => [slot.id, slot]));
+        const slots = await priceSlots(
+          tx,
+          selected.map((slot) => byId.get(slot.id)!),
+        );
+        for (const slot of slots) assertBookable(slot, input.date, settings);
+        const amount = sumPrice(slots);
+        const total = amount + settings.serviceFee;
+        assertAcceptedPrice(slots, total, input.acceptedPrice);
+        const primary = slots[0]!;
+        const deposit = cashDepositPercentOf(settings);
+        const balanceHours = balanceHoursOf(settings);
+        const balanceDueAt =
+          input.paymentMethod === 'cash' &&
+          deposit !== null &&
+          depositOf(total, deposit) < total &&
+          balanceHours > 0
+            ? balanceDeadlineOf(primary, balanceHours)
+            : null;
+        if (balanceDueAt && input.balanceDueHours !== balanceHours) {
+          throw new AppError(
+            'The balance rule changed. Reload checkout before sending a payment. If you already sent money, contact the venue.',
+            409,
+            'BALANCE_TERMS_CHANGED',
+          );
+        }
+        if (
+          balanceDueAt &&
+          balanceDueAt.getTime() <= Date.now() + BALANCE_MINIMUM_LEAD_MS
+        ) {
+          throw new AppError(
+            'This slot requires full payment. If you already sent a deposit, contact the venue.',
+            400,
+            'BOOKING_MONEY_WINDOW_CLOSED',
+          );
+        }
+        const slotData =
+          input.paymentMethod !== 'card'
+            ? { status: 'booked' as const }
+            : {
+                status: 'held' as const,
+                heldUntil: new Date(Date.now() + settings.holdMinutes * 60_000),
+                heldByBookingId: bookingId,
+              };
         await claimSlots(tx, slots, slotData);
         const contact = {
           name: input.customerName,
@@ -444,7 +460,7 @@ export class CheckoutService {
             },
           },
         });
-        return bookingId;
+        return { bookingId, total };
       }),
     );
   }

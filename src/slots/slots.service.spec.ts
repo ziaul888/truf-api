@@ -48,6 +48,7 @@ function setup(
   closures: object[] = [],
 ) {
   const prisma = {
+    slotDiscount: { findMany: vi.fn(async () => []) },
     ground: {
       findFirst: vi.fn(async () => foundGround),
       findUnique: vi.fn(async () => foundGround),

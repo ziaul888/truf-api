@@ -1,3 +1,8 @@
+import {
+  assertAcceptedPrice,
+  lockAvailableSlots,
+  priceSlots,
+} from '../slots/slot-discounts.js';
 import { Injectable } from '@nestjs/common';
 import { AppError } from '../common/app-error.js';
 import { env } from '../config/env.js';
@@ -96,9 +101,6 @@ export class StaffBookingsService {
   ): Promise<BookingDto> {
     const ids = staffSlotIds(input);
     const max = ids.length > 1 ? slotLimitOf(await this.settings.get()) : 1;
-    const slots = await loadStaffSlots(this.prisma, ids, max);
-    const total = sumPrice(slots);
-    const paid = paymentAmount(input.payment, total);
     if (
       input.customer.id &&
       !(await this.prisma.customer.findFirst({
@@ -108,8 +110,14 @@ export class StaffBookingsService {
       throw new AppError('Customer not found', 404, 'CUSTOMER_NOT_FOUND');
     }
 
-    const id = await withBookingNumber((bookingNumber) =>
+    await loadStaffSlots(this.prisma, ids, max);
+    const { id, paid } = await withBookingNumber((bookingNumber) =>
       this.prisma.$transaction(async (tx) => {
+        await lockAvailableSlots(tx, ids);
+        const slots = await priceSlots(tx, await loadStaffSlots(tx, ids, max));
+        const total = sumPrice(slots);
+        assertAcceptedPrice(slots, total, input.acceptedPrice);
+        const paid = paymentAmount(input.payment, total);
         await claimSlots(tx, slots, { status: 'booked' });
         const { id, ...contact } = input.customer;
         const customerId =
@@ -126,7 +134,7 @@ export class StaffBookingsService {
             contactEmail,
           },
         });
-        return booking.id;
+        return { id: booking.id, paid };
       }),
     );
     if (paid > 0) await this.notifier.confirmed(id);

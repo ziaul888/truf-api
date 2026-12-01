@@ -116,6 +116,17 @@ const CheckoutSlotSchema = z.strictObject({
   startMinute: startMinute.default(0),
 });
 
+export const acceptedPriceSchema = (maxSlots = SLOTS_INPUT_CAP) =>
+  z.object({
+    slots: z
+      .array(z.object({ id: z.uuid(), price: z.number().int().nonnegative() }))
+      .min(1)
+      .max(maxSlots),
+    total: z.number().int().nonnegative(),
+  });
+
+const AcceptedPriceSchema = acceptedPriceSchema();
+
 /** The portal form posts the hour as `hour` (and the minute as `minute`); `startHour` / `startMinute` are accepted too. */
 export const CheckoutSchema = z.preprocess(
   aliasTimeFields,
@@ -129,6 +140,7 @@ export const CheckoutSchema = z.preprocess(
       startMinute: startMinute.default(0),
       /** 1 to 4 slots on this ground and date, each by start time (checked by the service: `400 TOO_MANY_SLOTS`). */
       slots: z.array(CheckoutSlotSchema).min(1).max(SLOTS_INPUT_CAP).optional(),
+      acceptedPrice: AcceptedPriceSchema.optional(),
       customerName: CustomerNameSchema,
       /** Optional only for a signed-in customer (`400 EMAIL_REQUIRED` for a guest, checked in the service). */
       customerEmail: OptionalEmailSchema,
@@ -278,6 +290,7 @@ export type UpcomingQuery = z.infer<typeof UpcomingQuerySchema>;
 
 export const CreateStaffBookingSchema = z
   .object({
+    acceptedPrice: AcceptedPriceSchema.optional(),
     /** One slot. Or send `slotIds`; exactly one of the two. */
     slotId: z.uuid('Invalid slot id').optional(),
     /** 1 to 4 slots of one ground and date (`400 TOO_MANY_SLOTS`, `400 SLOTS_MUST_SHARE_GROUND_DATE`, checked by the service). */

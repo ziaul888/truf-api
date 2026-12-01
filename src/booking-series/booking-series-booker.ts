@@ -1,3 +1,8 @@
+import {
+  assertAcceptedPrice,
+  priceSlots,
+  type AcceptedPrice,
+} from '../slots/slot-discounts.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import {
@@ -91,7 +96,8 @@ export class BookingSeriesBooker {
         date: { in: dates.map(toDbDate) },
       },
     });
-    const byDate = new Map(slots.map((s) => [fromDbDate(s.date), s]));
+    const priced = await priceSlots(db, slots);
+    const byDate = new Map(priced.map((s) => [fromDbDate(s.date), s]));
     return dates.map((date) => {
       const slot = byDate.get(date) ?? null;
       return {
@@ -110,6 +116,7 @@ export class BookingSeriesBooker {
     dates: IsoDate[],
     actorId: string | null,
     now: VenueNow,
+    review?: { acceptedPrice?: AcceptedPrice },
   ): Promise<BookedDate[]> {
     const plans = await this.survey(
       tx,
@@ -120,11 +127,6 @@ export class BookingSeriesBooker {
       now,
     );
     const free = plans.filter((p) => p.reason === null).map((p) => p.slot!);
-    if (free.length > 0)
-      await releaseStaleBookingSlots(
-        tx,
-        free.map((s) => s.id),
-      );
     const taken =
       free.length === 0
         ? []
@@ -133,9 +135,16 @@ export class BookingSeriesBooker {
             data: { status: 'booked' },
           });
     const takenIds = new Set(taken.map((s) => s.id));
-    const booked = free
-      .filter((s) => takenIds.has(s.id))
-      .map((slot) => ({ id: randomUUID(), slot }));
+    const priced = await priceSlots(tx, taken);
+    if (review && priced.length) {
+      const total = priced.reduce((sum, slot) => sum + slot.price, 0);
+      assertAcceptedPrice(priced, total, review.acceptedPrice);
+    }
+    if (taken.length) await releaseStaleBookingSlots(tx, [...takenIds]);
+    const booked = priced.map((slot) => ({
+      id: randomUUID(),
+      slot,
+    }));
     // A slot booked, held or blocked since the survey: the series loses it, like any busy date.
     const skips = plans
       .filter((p) => p.reason !== null || !takenIds.has(p.slot!.id))

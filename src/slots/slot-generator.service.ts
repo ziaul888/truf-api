@@ -1,3 +1,4 @@
+import { retireMissingDiscounts } from './slot-discounts.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../common/app-error.js';
 import type { Ground, Prisma } from '../generated/prisma/client.js';
@@ -183,6 +184,11 @@ export class SlotGeneratorService {
       where: { id: groundId },
     });
     const generated = await this.insertPlan(tx, forSlots(ground), dates, now);
+    await retireMissingDiscounts(
+      tx,
+      groundId,
+      cleared.map((slot) => slot.date),
+    );
     const kept =
       (await tx.slot.count({ where: { groundId, ...upcomingWhere(now) } })) -
       generated;

@@ -1,3 +1,4 @@
+import { displaySlotPrice, priceSlots } from './slot-discounts.js';
 import { Injectable } from '@nestjs/common';
 import type { Prisma, SlotStatus } from '../generated/prisma/client.js';
 import { peakRangesOf } from '../grounds/ground.dto.js';
@@ -87,7 +88,7 @@ function toCalendarSlot(s: SlotRow): CalendarSlot {
       amount: booking.total,
       advancePaid: paidOf(booking.payments),
       slotCount: booking._count.bookingSlots || 1,
-      price: s.price,
+      price: s.bookingSlots[0]?.price ?? s.price,
     }),
   };
 }
@@ -138,7 +139,9 @@ export class SlotsService {
       include: SLOT_INCLUDE,
     });
     if (!slot) throw slotNotFound();
-    return toSlotDto(slot);
+    if (slot.status !== 'available') return toSlotDto(slot);
+    const [priced] = await priceSlots(this.prisma, [slot]);
+    return { ...toSlotDto(slot), ...displaySlotPrice(priced!) };
   }
 
   /** Held, booked and blocked slots only, plus each ground's slot count per day. */
@@ -179,7 +182,8 @@ export class SlotsService {
     const now = venueNow();
     const lastBookable = addDays(now.date, advanceBookingDays);
     const schedule = { ...ground, peakRanges: peakRangesOf(ground) };
-    return rows
+    const priced = await priceSlots(this.prisma, rows);
+    return priced
       .filter(
         (s) =>
           isOpenOn(ground, weekdayOf(fromDbDate(s.date))) &&
@@ -191,7 +195,7 @@ export class SlotsService {
           id: s.id,
           date,
           ...slotTimes(s),
-          price: s.price,
+          ...displaySlotPrice(s),
           // The slot's own length: it may predate a change to the ground's.
           isPeak: isPeakSlot(
             { ...schedule, slotDurationMinutes: s.durationMinutes },

@@ -9,7 +9,7 @@ import { hashPassword } from '../src/auth/password.js';
 import { env } from '../src/config/env.js';
 import { EmailService } from '../src/email/email.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { addDays, venueNow } from '../src/slots/venue-time.js';
+import { addDays, venueNow, weekdayOf } from '../src/slots/venue-time.js';
 import { requireProofDatabase } from './tenant-isolation/test-database-safety.js';
 
 const password = 'tenant-operations-e2e-password';
@@ -845,4 +845,285 @@ describe('Turf owner setup and operations', () => {
     await client().get(portal(own, '/grounds')).expect(404);
     await get(`/bookings/${bookingId}`, owner).expect(200);
   });
+
+  it('prices selected slot discounts in the portal, checkout, staff and regenerated inventory', async () => {
+    const owner = await signInOwner();
+    const slug = (await get('/session', owner).expect(200)).body.data.tenant
+      .slug as string;
+    const portal = `/api/v1/turfs/${slug}`;
+    const discountPath = '/operations/slots/discount';
+    await put('/settings/venue', owner, venue).expect(200);
+    await put('/settings/slots', owner, {
+      autoGenerate: false,
+      portalCashEnabled: true,
+      portalBkashEnabled: true,
+      bkashNumber: '01712345678',
+      multiSlotEnabled: true,
+      maxSlotsPerBooking: 2,
+      serviceFee: 5000,
+      cashDepositEnabled: true,
+      cashDepositPercent: 30,
+      balanceDueHours: 4,
+    }).expect(200);
+    const { id: groundId } = (
+      await post('/grounds', owner, {
+        ...ground,
+        closingHour: 12,
+        peakPrice: 100_000,
+        peakRanges: [{ fromHour: 8, toHour: 9 }],
+        showOnPortal: true,
+      }).expect(201)
+    ).body.data;
+    const date = addDays(venueNow(new Date(), 'Asia/Dhaka').date, 2);
+    const tomorrow = addDays(date, 1);
+    await post('/slots/generate', owner, {
+      groundId,
+      fromDate: date,
+      toDate: tomorrow,
+    }).expect(201);
+    await put('/settings/website/portal', owner, { published: true }).expect(
+      200,
+    );
+
+    type QuoteSlot = {
+      id: string;
+      startHour: number;
+      price: number;
+      basePrice?: number;
+      discountPercent?: number;
+    };
+    const read = async (day = date) =>
+      (
+        await client()
+          .get(`${portal}/grounds/${groundId}/slots`)
+          .query({ date: day })
+          .expect(200)
+      ).body.data as QuoteSlot[];
+    const [peak, regular, staff, regenerate] = await read();
+    const prices = (rows: QuoteSlot[]) => rows.map(({ price }) => price);
+    expect(prices(await read())).toEqual([100_000, 80_000, 80_000, 80_000]);
+
+    const managerEmail = `discount-manager-${randomUUID()}@example.test`;
+    const managerUser = await post('/users', owner, {
+      name: 'Manager',
+      email: managerEmail,
+      password,
+      role: 'manager',
+    }).expect(201);
+    userIds.push(managerUser.body.data.id);
+    const managerCookie = (await signIn(managerEmail)).cookie;
+    await post(discountPath, managerCookie, {
+      ids: [peak!.id],
+      percent: 20,
+    }).expect(403);
+    await put('/settings/venue', cookieB, venue).expect(200);
+    await post(discountPath, cookieB, { ids: [peak!.id], percent: 20 }).expect(
+      409,
+    );
+    for (const percent of [0, 20.5, 100]) {
+      await post(discountPath, owner, { ids: [peak!.id], percent }).expect(400);
+    }
+    await post(discountPath, owner, {
+      ids: [peak!.id, 'ffffffff-ffff-4fff-8fff-ffffffffffff'],
+      percent: 20,
+    }).expect(409);
+    expect(prices(await read())).toEqual([100_000, 80_000, 80_000, 80_000]);
+
+    await post(discountPath, owner, {
+      ids: [peak!.id, staff!.id, regenerate!.id],
+      percent: 20,
+    }).expect(200);
+    expect(await read()).toMatchObject([
+      { price: 80_000, basePrice: 100_000, discountPercent: 20 },
+      { price: 80_000 },
+      { price: 64_000, basePrice: 80_000, discountPercent: 20 },
+      { price: 64_000, basePrice: 80_000, discountPercent: 20 },
+    ]);
+    expect(prices(await read(tomorrow))).toEqual([
+      100_000, 80_000, 80_000, 80_000,
+    ]);
+
+    const phone = '01719228877';
+    const session = await client()
+      .post(`${portal}/customer/auth/verify`)
+      .send({ phone, code: env.TEST_OTP_CODE })
+      .expect(200);
+    const customerCookie = (
+      session.headers['set-cookie'] as unknown as string[]
+    )[0]!.split(';')[0]!;
+    const form = {
+      groundId,
+      date,
+      slots: [{ startHour: 8 }, { startHour: 9 }],
+      customerName: 'Discount Customer',
+      customerPhone: phone,
+      paymentMethod: 'cash',
+      depositMethod: 'bkash',
+      balanceDueHours: 4,
+      reference: 'DISCOUNTTST',
+      payerNumber: phone,
+    };
+    const quote = (slots: QuoteSlot[], total: number) => ({
+      slots: slots.map(({ id, price }) => ({ id, price })),
+      total,
+    });
+    const checkout = (body: object) =>
+      client()
+        .post(`${portal}/checkout`)
+        .set('Cookie', customerCookie)
+        .send({ ...form, ...body });
+    const oldQuote = quote([{ ...peak!, price: 80_000 }, regular!], 165_000);
+    await post(discountPath, owner, { ids: [peak!.id], percent: 25 }).expect(
+      200,
+    );
+
+    const conflict = await checkout({ acceptedPrice: oldQuote }).expect(409);
+    expect(conflict.body).toMatchObject({
+      code: 'SLOT_PRICE_CHANGED',
+      details: expect.arrayContaining([{ field: 'total', message: '160000' }]),
+    });
+    const bookings = (
+      await client()
+        .get(`${portal}/customer/bookings`)
+        .set('Cookie', customerCookie)
+        .expect(200)
+    ).body.data;
+    expect(bookings.total).toBe(0);
+
+    const [currentPeak, currentRegular] = await read();
+    const result = await checkout({
+      acceptedPrice: quote([currentPeak!, currentRegular!], 160_000),
+    }).expect(201);
+    const { bookingId, confirmationUrl } = result.body.data;
+    const bookingPath = `/bookings/${bookingId}`;
+    await post(discountPath, owner, {
+      ids: [peak!.id, staff!.id],
+      percent: 10,
+    }).expect(409);
+    const reserved = await get(bookingPath, owner).expect(200);
+    expect(reserved.body.data).toMatchObject({
+      amount: 155_000,
+      serviceFee: 5000,
+      total: 160_000,
+      balanceDueAt: expect.any(String),
+      slots: [{ price: 75_000 }, { price: 80_000 }],
+      payments: [{ amount: 48_000, status: 'pending' }],
+    });
+    await post(`${bookingPath}/confirm`, owner, {
+      notifyCustomer: false,
+    }).expect(200);
+    const receipt = await client()
+      .get(`${portal}${bookingPath}${new URL(confirmationUrl).search}`)
+      .expect(200);
+    expect(receipt.body.data).toMatchObject({
+      total: 160_000,
+      paid: 48_000,
+      due: 112_000,
+    });
+
+    const staffBody = {
+      slotId: staff!.id,
+      customer: { name: 'Walk In', phone },
+      payment: { type: 'none' },
+    };
+    await post('/bookings', owner, {
+      ...staffBody,
+      acceptedPrice: quote([staff!], 80_000),
+    }).expect(409);
+    const staffResult = await post('/bookings', owner, {
+      ...staffBody,
+      acceptedPrice: quote([{ ...staff!, price: 64_000 }], 64_000),
+    }).expect(201);
+    expect(staffResult.body.data).toMatchObject({
+      total: 64_000,
+      slots: [{ price: 64_000 }],
+    });
+
+    const editGround = (body: object) =>
+      client()
+        .patch(path(`/grounds/${groundId}`))
+        .set('Cookie', owner)
+        .send(body);
+    await editGround({ hourlyPrice: 90_000 }).expect(200);
+    const updated = (await read()).find(({ startHour }) => startHour === 11)!;
+    expect(updated).toMatchObject({
+      price: 72_000,
+      basePrice: 90_000,
+      discountPercent: 20,
+    });
+    expect(updated.id).not.toBe(regenerate!.id);
+    await post(discountPath, owner, {
+      ids: [updated.id],
+      percent: null,
+    }).expect(200);
+    expect((await read()).find(({ id }) => id === updated.id)).toMatchObject({
+      price: 90_000,
+    });
+
+    const [shifted, concurrent, repeatSlot] = await read(tomorrow);
+    const [discountRace, bookingRace] = await Promise.all([
+      post(discountPath, owner, { ids: [concurrent!.id], percent: 20 }),
+      post('/bookings', owner, {
+        ...staffBody,
+        slotId: concurrent!.id,
+        acceptedPrice: quote([concurrent!], 90_000),
+      }),
+    ]);
+    if (discountRace.status === 200) {
+      expect(bookingRace.status).toBe(409);
+      expect(bookingRace.body.code).toBe('SLOT_PRICE_CHANGED');
+    } else {
+      expect(discountRace.status).toBe(409);
+      expect(bookingRace.status).toBe(201);
+      expect(bookingRace.body.data.total).toBe(90_000);
+    }
+
+    await post(discountPath, owner, {
+      ids: [repeatSlot!.id],
+      percent: 30,
+    }).expect(200);
+    const pattern = {
+      groundId,
+      startHour: 10,
+      weekdays: [weekdayOf(tomorrow)],
+      fromDate: tomorrow,
+      untilDate: tomorrow,
+    };
+    const preview = await post(
+      '/booking-series/preview',
+      owner,
+      pattern,
+    ).expect(200);
+    expect(preview.body.data.total).toBe(63_000);
+    const series = {
+      ...pattern,
+      customer: staffBody.customer,
+      payment: { type: 'none' },
+    };
+    await post('/booking-series', owner, {
+      ...series,
+      acceptedPrice: quote([repeatSlot!], 90_000),
+    }).expect(409);
+    const repeated = await post('/booking-series', owner, {
+      ...series,
+      acceptedPrice: quote([{ ...repeatSlot!, price: 63_000 }], 63_000),
+    }).expect(201);
+    expect(repeated.body.data.bookings).toMatchObject([{ total: 63_000 }]);
+
+    await post(discountPath, owner, { ids: [shifted!.id], percent: 20 }).expect(
+      200,
+    );
+    await editGround({ openingHour: 7, slotDurationMinutes: 90 }).expect(200);
+    expect(
+      (await read(tomorrow)).find(({ startHour }) => startHour === 7),
+    ).not.toHaveProperty('discountPercent');
+    const after = await get(bookingPath, owner).expect(200);
+    expect(after.body.data).toMatchObject({
+      total: 160_000,
+      slots: [{ price: 75_000 }, { price: 80_000 }],
+    });
+    await put('/settings/website/portal', owner, { published: false }).expect(
+      200,
+    );
+  }, 30_000);
 });

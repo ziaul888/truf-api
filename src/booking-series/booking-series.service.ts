@@ -135,6 +135,7 @@ export class BookingSeriesService {
             dates,
             actorId,
             venueNow(),
+            { acceptedPrice: input.acceptedPrice },
           );
           if (booked.length === 0) throw nothingToBook();
           await this.payOnCreate(tx, booked, input.payment, actorId);

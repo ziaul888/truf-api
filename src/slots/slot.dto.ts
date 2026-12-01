@@ -32,7 +32,7 @@ export const SLOT_INCLUDE = {
       booking: { status: { not: 'cancelled' } },
     },
     take: 1,
-    select: { booking: { select: LIVE_BOOKING_SELECT } },
+    select: { price: true, booking: { select: LIVE_BOOKING_SELECT } },
   },
   /** Bookings made by an older release (during a deploy) have no BookingSlot yet: found through their primary slot. */
   bookings: {
@@ -67,6 +67,8 @@ export interface SlotDto extends SlotTimes {
   date: IsoDate;
   durationMinutes: number;
   price: number;
+  basePrice?: number;
+  discountPercent?: number;
   status: SlotStatus;
   /** The booking holding or booking this slot. */
   booking: SlotBookingDto | null;
@@ -82,6 +84,8 @@ export interface PublicSlotDto extends SlotTimes {
   id: string;
   date: IsoDate;
   price: number;
+  basePrice?: number;
+  discountPercent?: number;
   isPeak: boolean;
   available: boolean;
 }
@@ -109,7 +113,7 @@ export const toSlotDto = (s: SlotRow): SlotDto => ({
   date: fromDbDate(s.date),
   ...slotTimes(s),
   durationMinutes: s.durationMinutes,
-  price: s.price,
+  price: s.bookingSlots[0]?.price ?? s.price,
   status: s.status,
   booking: bookingOf(s),
   heldUntil: s.status === 'held' ? s.heldUntil : null,

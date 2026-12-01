@@ -62,6 +62,7 @@ function setup(
   taken = slots.filter((s) => s.status === 'available'),
 ) {
   const tx = {
+    slotDiscount: { findMany: vi.fn(async () => []) },
     slot: {
       findMany: vi.fn(async () => slots),
       updateManyAndReturn: vi.fn(async () => taken),
@@ -104,7 +105,7 @@ function setup(
 }
 
 describe('BookingSeriesBooker stale BookingSlot repair', () => {
-  it('clears only stale indexes of cancelled bookings before claiming slots, then creates one row per repeat booking', async () => {
+  it('clears only stale indexes of cancelled bookings for slots claimed, then creates one row per repeat booking', async () => {
     const free = slot('free', '2026-11-13');
     const { tx, book } = setup([free, slot('busy', '2026-11-14', 'booked')]);
     const result = await book();
@@ -116,9 +117,9 @@ describe('BookingSeriesBooker stale BookingSlot repair', () => {
       },
       data: { liveSlotId: null, cancelledAt: expect.any(Date) },
     });
-    expect(tx.bookingSlot.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
-      tx.slot.updateManyAndReturn.mock.invocationCallOrder[0]!,
-    );
+    expect(
+      tx.slot.updateManyAndReturn.mock.invocationCallOrder[0],
+    ).toBeLessThan(tx.bookingSlot.updateMany.mock.invocationCallOrder[0]!);
     expect(result).toEqual([
       { id: expect.any(String), date: '2026-11-13', total: 1500 },
     ]);
@@ -185,7 +186,6 @@ describe('BookingSeriesBooker stale BookingSlot repair', () => {
     const { tx, book } = setup([slot('free', '2026-11-13')]);
     tx.bookingSlot.updateMany.mockRejectedValueOnce(new Error('repair failed'));
     await expect(book()).rejects.toThrow('repair failed');
-    expect(tx.slot.updateManyAndReturn).not.toHaveBeenCalled();
     expect(tx.booking.createMany).not.toHaveBeenCalled();
     expect(tx.bookingSlot.createMany).not.toHaveBeenCalled();
   });

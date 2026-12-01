@@ -1,3 +1,4 @@
+import type { SlotDiscount } from '../generated/prisma/client.js';
 import { env } from '../config/env.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { StripeService } from '../payments/stripe.service.js';
@@ -55,8 +56,18 @@ function setup({
   openUnpaid = 0,
   switches = {},
 } = {}) {
+  const candidates = (slots ?? (slot ? [slot] : [])) as (object & {
+    id: string;
+    status: string;
+  })[];
   const tx = {
+    slotDiscount: { findMany: vi.fn(async (): Promise<SlotDiscount[]> => []) },
     slot: {
+      updateManyAndReturn: vi.fn(async ({ where }: { where: { id: string } }) =>
+        candidates.filter(
+          ({ id, status }) => id === where.id && status === 'available',
+        ),
+      ),
       updateMany: vi.fn(async (_args: { data: object }) => ({ count: held })),
     },
     customer: {
@@ -187,6 +198,43 @@ describe('CheckoutService', () => {
     });
     expect(stripe.createCheckoutSession).toHaveBeenCalledWith(
       expect.objectContaining({ total: 6500, bookingId: result.bookingId }),
+    );
+  });
+
+  it('requires and checks a reviewed discount before claiming a slot or starting Stripe', async () => {
+    const { service, tx, stripe } = setup();
+    const { groundId, date, startHour, startMinute, durationMinutes } =
+      slotRow();
+    tx.slotDiscount.findMany.mockResolvedValue([
+      { groundId, date, startHour, startMinute, durationMinutes, percent: 20 },
+    ]);
+
+    await expect(service.start(input)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'SLOT_PRICE_CHANGED' }),
+    });
+    await expect(
+      service.start({
+        ...input,
+        acceptedPrice: { slots: [{ id: 's-1', price: 1500 }], total: 6500 },
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'SLOT_PRICE_CHANGED' }),
+    });
+    expect(tx.slot.updateMany).not.toHaveBeenCalled();
+    expect(tx.booking.create).not.toHaveBeenCalled();
+    expect(stripe.createCheckoutSession).not.toHaveBeenCalled();
+
+    const result = await service.start({
+      ...input,
+      acceptedPrice: { slots: [{ id: 's-1', price: 1200 }], total: 6200 },
+    });
+    expect(tx.booking.create.mock.calls[0]![0].data).toMatchObject({
+      amount: 1200,
+      serviceFee: 5000,
+      total: 6200,
+    });
+    expect(stripe.createCheckoutSession).toHaveBeenCalledWith(
+      expect.objectContaining({ total: 6200, bookingId: result.bookingId }),
     );
   });
 

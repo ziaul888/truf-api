@@ -1037,3 +1037,16 @@ model WebPushDelivery {
   @@id([subscriptionId, eventKey])
   @@index([expiresAt])
 }
+
+/// An occurrence retains its rule when the generated slot row is replaced.
+model SlotDiscount {
+  groundId        String
+  date            DateTime @db.Date
+  startHour       Int
+  startMinute     Int
+  durationMinutes Int
+  /// Null records that the discount was removed so old checkout clients still need a quote.
+  percent         Int?
+
+  @@id([groundId, date, startHour, startMinute, durationMinutes])
+}

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  acceptedPriceSchema,
   CreateStaffBookingSchema,
   OFFLINE_METHODS,
   TRX_ID_ONLY_FOR_WALLETS,
@@ -93,6 +94,7 @@ export const CreateSeriesSchema = z
     customer: CreateStaffBookingSchema.shape.customer,
     notes: z.string().trim().max(2000).optional(),
     payment: SeriesPaymentSchema,
+    acceptedPrice: acceptedPriceSchema(366).optional(),
   })
   .superRefine(checkRange);
 export type CreateSeriesInput = z.infer<typeof CreateSeriesSchema>;

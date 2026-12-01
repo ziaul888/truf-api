@@ -1,11 +1,7 @@
-import {
-  Body,
-  Get,
-  HttpCode,
-  Param,
-  Post,
-  Query,
-} from '@nestjs/common';
+import { z } from 'zod';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { updateSlotDiscounts } from './slot-discounts.js';
+import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { DashboardController } from '../auth/dashboard-controller.js';
 import { CurrentUser, Roles } from '../auth/auth.guard.js';
 import type { AuthUser } from '../auth/auth.types.js';
@@ -32,6 +28,15 @@ import {
 } from './slots.schemas.js';
 import { SlotsService } from './slots.service.js';
 
+const SlotDiscountSchema = z.object({
+  ids: z
+    .array(z.uuid())
+    .min(1)
+    .max(100)
+    .refine((ids) => new Set(ids).size === ids.length, 'Select each slot once'),
+  percent: z.number().int().min(1).max(99).nullable(),
+});
+
 /** Dashboard: admins and managers view, block and unblock; only admins generate. */
 @DashboardController('slots', 'operations/slots')
 export class AdminSlotsController {
@@ -40,6 +45,7 @@ export class AdminSlotsController {
     private readonly blocks: SlotBlocksService,
     private readonly generator: SlotGeneratorService,
     private readonly events: SlotEventsService,
+    private readonly prisma: PrismaService,
   ) {}
 
   @Get()
@@ -73,6 +79,18 @@ export class AdminSlotsController {
     @Body(new ZodValidationPipe(GenerateSlotsSchema)) body: GenerateSlotsInput,
   ) {
     return this.generator.generate(body);
+  }
+
+  @Post('discount')
+  @HttpCode(200)
+  @Roles('admin')
+  discount(
+    @Body(new ZodValidationPipe(SlotDiscountSchema))
+    { ids, percent }: z.infer<typeof SlotDiscountSchema>,
+  ) {
+    return this.prisma.$transaction((tx) =>
+      updateSlotDiscounts(tx, ids, percent),
+    );
   }
 
   /** Block or unblock ticked slots by id; failures are reported per id. */

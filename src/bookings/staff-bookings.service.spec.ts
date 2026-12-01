@@ -15,6 +15,7 @@ const slot = {
   groundId: 'g-1',
   date: new Date('2026-10-29T00:00:00Z'),
   startHour: 18,
+  startMinute: 0,
   durationMinutes: 60,
   price: 1000,
   status: 'available',
@@ -35,8 +36,19 @@ function setup(
   claimed = 1,
   multiSlot: object = { multiSlotEnabled: true },
 ) {
+  const matches = [foundSlot].flat() as (object & {
+    id: string;
+    status: string;
+  })[];
   const tx = {
+    slotDiscount: { findMany: vi.fn(async () => []) },
     slot: {
+      findMany: vi.fn(async () => matches),
+      updateManyAndReturn: vi.fn(async ({ where }: { where: { id: string } }) =>
+        matches.filter(
+          ({ id, status }) => id === where.id && status === 'available',
+        ),
+      ),
       updateMany: vi.fn(async (_args: { where: object; data: object }) => ({
         count: claimed,
       })),
