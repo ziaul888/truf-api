@@ -1,6 +1,7 @@
 import { AppError } from '../common/app-error.js';
 import { toDbDate } from '../slots/venue-time.js';
 import type { PlatformTx } from './platform-command.js';
+import type { PlatformSubscription } from '../generated/prisma/client.js';
 import {
   billingToday,
   subscriptionState,
@@ -143,10 +144,10 @@ async function renewalPeriod(tx: PlatformTx, id: string) {
 export async function issueRenewal(
   tx: PlatformTx,
   id: string,
-  input: IssueRenewal,
+  input: Pick<IssueRenewal, 'dueOn'>,
 ) {
   const sub = await agreement(tx, id);
-  if (sub.status !== 'active' || sub.cancelAtPeriodEnd || !sub.paidThrough)
+  if (!isRenewableSubscription(sub))
     throw new AppError(
       'This subscription cannot be renewed',
       409,
@@ -163,6 +164,19 @@ export async function issueRenewal(
       amount: invoice.amount,
     },
   };
+}
+export function isRenewableSubscription(
+  sub: Pick<
+    PlatformSubscription,
+    'status' | 'cancelAtPeriodEnd' | 'paidThrough' | 'trialEndsOn'
+  >,
+) {
+  return (
+    sub.status === 'active' &&
+    !sub.cancelAtPeriodEnd &&
+    !sub.trialEndsOn &&
+    !!sub.paidThrough
+  );
 }
 export async function cancelAgreement(
   tx: PlatformTx,
