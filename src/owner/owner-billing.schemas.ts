@@ -18,7 +18,7 @@ export type OwnerPlanChange = z.infer<typeof OwnerPlanChangeSchema>;
 
 export const OwnerRenewalSchema = z.strictObject({
   subscriptionId: z.uuid(),
-  periodIndex: z.number().int().positive().max(2_147_483_647),
+  periodIndex: z.number().int().min(0).max(2_147_483_647),
 });
 
 export type OwnerRenewal = z.infer<typeof OwnerRenewalSchema>;

@@ -13,6 +13,7 @@ export async function settleSubscriptionInvoice(
     data: {
       status: 'active',
       paidThrough: invoice.periodEnd,
+      trialEndsOn: null,
       creditBalance: { decrement: invoice.creditApplied },
     },
   });

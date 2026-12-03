@@ -46,6 +46,7 @@ export function subscriptionState(
 ): EffectiveSubscriptionState {
   if (row.status === 'cancelled') return 'cancelled';
   if (row.trialEndsOn) {
+    if (row.cancelAtPeriodEnd && row.trialEndsOn <= today) return 'cancelled';
     if (row.anchorDate > today) return 'scheduled';
     return row.trialEndsOn > today ? 'trialing' : 'trial_ended';
   }

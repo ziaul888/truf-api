@@ -74,4 +74,29 @@ describe('platform calendar billing', () => {
       ),
     ).toBe('pending');
   });
+  const trial = {
+    status: 'active' as const,
+    anchorDate: date('2026-10-17'),
+    paidThrough: null,
+    trialEndsOn: date('2026-10-31'),
+    cancelAtPeriodEnd: false,
+  };
+  it('keeps a cancelled trial trialing while trial days remain', () => {
+    expect(
+      subscriptionState(
+        { ...trial, cancelAtPeriodEnd: true },
+        date('2026-10-30'),
+      ),
+    ).toBe('trialing');
+    expect(
+      subscriptionState(
+        { ...trial, cancelAtPeriodEnd: true },
+        date('2026-10-31'),
+      ),
+    ).toBe('cancelled');
+  });
+  it('ends an uncancelled trial without cancelling it early', () => {
+    expect(subscriptionState(trial, date('2026-10-30'))).toBe('trialing');
+    expect(subscriptionState(trial, date('2026-10-31'))).toBe('trial_ended');
+  });
 });

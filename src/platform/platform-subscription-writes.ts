@@ -147,13 +147,14 @@ async function renewalPeriod(tx: PlatformTx, id: string) {
     orderBy: { periodIndex: 'desc' },
     select: { periodIndex: true },
   });
-  if (!paid)
-    throw new AppError(
-      'Pay the initial invoice before renewing',
-      409,
-      'SUBSCRIPTION_NOT_RENEWABLE',
-    );
-  return paid.periodIndex + 1;
+  if (paid) return paid.periodIndex + 1;
+  const sub = await agreement(tx, id);
+  if (isTrialRenewalSubscription(sub)) return 0;
+  throw new AppError(
+    'Pay the initial invoice before renewing',
+    409,
+    'SUBSCRIPTION_NOT_RENEWABLE',
+  );
 }
 export async function issueRenewal(
   tx: PlatformTx,
@@ -180,6 +181,19 @@ export async function issueRenewal(
     },
   };
 }
+export function isTrialRenewalSubscription(
+  sub: Pick<
+    PlatformSubscription,
+    'status' | 'cancelAtPeriodEnd' | 'paidThrough' | 'trialEndsOn'
+  >,
+) {
+  return (
+    sub.status === 'active' &&
+    !sub.cancelAtPeriodEnd &&
+    !!sub.trialEndsOn &&
+    !sub.paidThrough
+  );
+}
 export function isRenewableSubscription(
   sub: Pick<
     PlatformSubscription,
@@ -189,8 +203,7 @@ export function isRenewableSubscription(
   return (
     sub.status === 'active' &&
     !sub.cancelAtPeriodEnd &&
-    !sub.trialEndsOn &&
-    !!sub.paidThrough
+    (!!sub.paidThrough || !!sub.trialEndsOn)
   );
 }
 export async function cancelAgreement(
@@ -205,7 +218,10 @@ export async function cancelAgreement(
       409,
       'SUBSCRIPTION_ALREADY_CANCELLED',
     );
-  const stillPaid = !!sub.paidThrough && sub.paidThrough > billingToday();
+  const today = billingToday();
+  const stillPaid =
+    (!!sub.paidThrough && sub.paidThrough > today) ||
+    (!!sub.trialEndsOn && sub.trialEndsOn > today);
   await tx.platformSubscription.update({
     where: { id },
     data: {

@@ -11,6 +11,7 @@ import {
 } from '../platform/platform-billing-dates.js';
 import {
   isRenewableSubscription,
+  isTrialRenewalSubscription,
   issueRenewal,
 } from '../platform/platform-subscription-writes.js';
 import type { OwnerRenewal } from './owner-billing.schemas.js';
@@ -39,10 +40,21 @@ export async function ownerRenewalQuote(
     orderBy: { periodIndex: 'desc' },
     select: { status: true, periodIndex: true },
   });
-  if (previous?.status !== 'paid') return null;
-  const periodIndex = previous.periodIndex + 1;
+  if (previous?.status === 'paid') {
+    const periodIndex = previous.periodIndex + 1;
+    const period = billingPeriod(sub.anchorDate, sub.interval, periodIndex);
+    if (period.start.getTime() !== sub.paidThrough?.getTime()) return null;
+    return renewalQuote(sub, periodIndex);
+  }
+  // Trial subscriptions have no paid invoice yet: the first invoice is
+  // period 0. An already-issued period-0 invoice means there is nothing
+  // new to quote until it is paid or voided.
+  if (!isTrialRenewalSubscription(sub) || previous) return null;
+  return renewalQuote(sub, 0);
+}
+
+function renewalQuote(sub: RenewalSubscription, periodIndex: number) {
   const period = billingPeriod(sub.anchorDate, sub.interval, periodIndex);
-  if (period.start.getTime() !== sub.paidThrough?.getTime()) return null;
   const today = billingToday();
   const creditApplied = Math.min(sub.amount, sub.creditBalance);
   return {
