@@ -206,6 +206,39 @@ export function isRenewableSubscription(
     (!!sub.paidThrough || !!sub.trialEndsOn)
   );
 }
+export async function resumeAgreement(tx: PlatformTx, id: string) {
+  const sub = await agreement(tx, id);
+  if (sub.status !== 'cancelled')
+    throw new AppError(
+      'Subscription is not cancelled',
+      409,
+      'SUBSCRIPTION_NOT_CANCELLED',
+    );
+  const today = billingToday();
+  const stillValid =
+    (!!sub.paidThrough && sub.paidThrough > today) ||
+    (!!sub.trialEndsOn && sub.trialEndsOn > today);
+  if (!stillValid)
+    throw new AppError(
+      'Subscription period has already ended',
+      409,
+      'SUBSCRIPTION_EXPIRED',
+    );
+  // Restore exactly the state the trial-aware cancel would have produced:
+  // active with cancelAtPeriodEnd kept, so access runs to paidThrough /
+  // trialEndsOn and then ends. cancelledAt / cancelReason stay as history,
+  // trialEndsOn / paidThrough are untouched, and no invoice is touched
+  // (a voided invoice stays voided).
+  await tx.platformSubscription.update({
+    where: { id },
+    data: { status: 'active' },
+  });
+  return {
+    targetId: id,
+    tenantId: sub.tenantId,
+    details: { cancelAtPeriodEnd: sub.cancelAtPeriodEnd },
+  };
+}
 export async function cancelAgreement(
   tx: PlatformTx,
   id: string,

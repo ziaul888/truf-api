@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { PlatformCommands } from './platform-command.js';
 import type { PlatformActor } from './platform-session.js';
@@ -10,6 +11,7 @@ import {
   createAgreement,
   issueRenewal,
   cancelAgreement,
+  resumeAgreement,
 } from './platform-subscription-writes.js';
 import { PlatformBillingReadService } from './platform-billing-read.service.js';
 @Injectable()
@@ -63,6 +65,21 @@ export class PlatformSubscriptionsService {
         payload: { subscriptionId, ...input },
       },
       (tx) => cancelAgreement(tx, subscriptionId, input),
+    );
+    return this.read.subscription(id);
+  }
+  async resume(actor: PlatformActor, subscriptionId: string) {
+    // The frontend contract is an empty body, so there is no client
+    // requestId to deduplicate on; mint one per call. A second resume
+    // still 409s because the subscription is active again by then.
+    const id = await this.commands.run(
+      actor,
+      {
+        requestId: randomUUID(),
+        action: 'subscription_resumed',
+        payload: { subscriptionId },
+      },
+      (tx) => resumeAgreement(tx, subscriptionId),
     );
     return this.read.subscription(id);
   }

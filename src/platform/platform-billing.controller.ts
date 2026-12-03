@@ -111,6 +111,12 @@ export class PlatformBillingController {
   ) {
     return this.subs.cancel(actor, id, input);
   }
+  @Post('subscriptions/:id/resume') @HttpCode(200) resume(
+    @CurrentPlatformActor() actor: PlatformActor,
+    @Param(new ZodValidationPipe(IdParamSchema)) { id }: IdParam,
+  ) {
+    return this.subs.resume(actor, id);
+  }
   @Get('invoices') invoices(
     @Query(new ZodValidationPipe(InvoiceListSchema)) q: InvoiceList,
   ) {

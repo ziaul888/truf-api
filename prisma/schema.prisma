@@ -851,6 +851,7 @@ enum PlatformAuditAction {
   invoice_paid
   invoice_voided
   subscription_cancelled
+  subscription_resumed
   owner_invited
   owner_activated
   application_activated

@@ -4,6 +4,7 @@ import { billingToday } from './platform-billing-dates.js';
 import { settleSubscriptionInvoice } from './platform-billing-settlement.js';
 import {
   cancelAgreement,
+  resumeAgreement,
   isRenewableSubscription,
   isTrialRenewalSubscription,
   issueRenewal,
@@ -78,9 +79,9 @@ describe('trial renewal and cancellation', () => {
     expect(
       isRenewableSubscription({ ...trialSub(), cancelAtPeriodEnd: true }),
     ).toBe(false);
-    expect(
-      isRenewableSubscription({ ...paidSub(), status: 'cancelled' }),
-    ).toBe(false);
+    expect(isRenewableSubscription({ ...paidSub(), status: 'cancelled' })).toBe(
+      false,
+    );
     expect(
       isRenewableSubscription({
         ...trialSub(),
@@ -158,12 +159,11 @@ describe('trial renewal and cancellation', () => {
     const tx = mockTx();
     const sub = paidSub();
     tx.platformSubscription.findUnique.mockResolvedValue(sub);
-    tx.platformInvoice.findFirst.mockImplementation((args: {
-      where: { status: string };
-    }) =>
-      Promise.resolve(
-        args.where.status === 'paid' ? { periodIndex: 0 } : null,
-      ),
+    tx.platformInvoice.findFirst.mockImplementation(
+      (args: { where: { status: string } }) =>
+        Promise.resolve(
+          args.where.status === 'paid' ? { periodIndex: 0 } : null,
+        ),
     );
     tx.platformInvoice.create.mockResolvedValue({
       id: 'inv-1',
@@ -282,6 +282,147 @@ describe('trial renewal and cancellation', () => {
         trialEndsOn: null,
         creditBalance: { decrement: 0 },
       },
+    });
+  });
+});
+
+describe('subscription resume', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  function cancelledTrialSub() {
+    return {
+      ...trialSub(),
+      status: 'cancelled' as const,
+      cancelAtPeriodEnd: true,
+      cancelledAt: today(),
+      cancelReason: 'Owner requested cancellation',
+    };
+  }
+
+  function cancelledPaidSub() {
+    return {
+      ...paidSub(),
+      status: 'cancelled' as const,
+      cancelAtPeriodEnd: true,
+      cancelledAt: today(),
+      cancelReason: 'Owner requested cancellation',
+    };
+  }
+
+  it('resumes a cancelled trial with days left, touching only status', async () => {
+    const tx = mockTx();
+    const sub = cancelledTrialSub();
+    tx.platformSubscription.findUnique.mockResolvedValue(sub);
+    const result = await resumeAgreement(tx, sub.id);
+    expect(result).toMatchObject({
+      targetId: sub.id,
+      tenantId: sub.tenantId,
+      details: { cancelAtPeriodEnd: true },
+    });
+    // Exactly { status: 'active' }: cancelAtPeriodEnd, cancelledAt,
+    // cancelReason, trialEndsOn and paidThrough are all left as-is.
+    expect(tx.platformSubscription.update).toHaveBeenCalledWith({
+      where: { id: sub.id },
+      data: { status: 'active' },
+    });
+    expect(tx.platformInvoice.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('resumes a cancelled paid subscription with days left', async () => {
+    const tx = mockTx();
+    const sub = cancelledPaidSub();
+    tx.platformSubscription.findUnique.mockResolvedValue(sub);
+    await resumeAgreement(tx, sub.id);
+    expect(tx.platformSubscription.update).toHaveBeenCalledWith({
+      where: { id: sub.id },
+      data: { status: 'active' },
+    });
+    expect(tx.platformInvoice.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects resuming a subscription that is already active', async () => {
+    const tx = mockTx();
+    tx.platformSubscription.findUnique.mockResolvedValue(trialSub());
+    await expect(resumeAgreement(tx, 'sub-trial')).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_NOT_CANCELLED',
+    });
+    expect(tx.platformSubscription.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects resuming an active subscription with cancelAtPeriodEnd (fixed-cancel state)', async () => {
+    const tx = mockTx();
+    tx.platformSubscription.findUnique.mockResolvedValue({
+      ...trialSub(),
+      cancelAtPeriodEnd: true,
+    });
+    await expect(resumeAgreement(tx, 'sub-trial')).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_NOT_CANCELLED',
+    });
+    expect(tx.platformSubscription.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects resuming an expired cancelled trial', async () => {
+    const tx = mockTx();
+    tx.platformSubscription.findUnique.mockResolvedValue({
+      ...cancelledTrialSub(),
+      trialEndsOn: daysFromToday(-1),
+    });
+    await expect(resumeAgreement(tx, 'sub-trial')).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_EXPIRED',
+    });
+    expect(tx.platformSubscription.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects resuming an expired cancelled paid subscription', async () => {
+    const tx = mockTx();
+    tx.platformSubscription.findUnique.mockResolvedValue({
+      ...cancelledPaidSub(),
+      paidThrough: daysFromToday(-5),
+    });
+    await expect(resumeAgreement(tx, 'sub-paid')).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_EXPIRED',
+    });
+    expect(tx.platformSubscription.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects resuming a cancelled subscription with no remaining period', async () => {
+    const tx = mockTx();
+    tx.platformSubscription.findUnique.mockResolvedValue({
+      ...cancelledPaidSub(),
+      paidThrough: null,
+      trialEndsOn: null,
+    });
+    await expect(resumeAgreement(tx, 'sub-paid')).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_EXPIRED',
+    });
+    expect(tx.platformSubscription.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects a second resume once the subscription is active again', async () => {
+    const tx = mockTx();
+    const sub = cancelledTrialSub();
+    tx.platformSubscription.findUnique.mockResolvedValue(sub);
+    await resumeAgreement(tx, sub.id);
+    expect(tx.platformSubscription.update).toHaveBeenCalledTimes(1);
+    // The row now reads back as the fixed-cancel state: active, still
+    // ending at the period end.
+    tx.platformSubscription.findUnique.mockResolvedValue({
+      ...sub,
+      status: 'active' as const,
+    });
+    await expect(resumeAgreement(tx, sub.id)).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_NOT_CANCELLED',
+    });
+    expect(tx.platformSubscription.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects resuming a subscription that does not exist', async () => {
+    const tx = mockTx();
+    tx.platformSubscription.findUnique.mockResolvedValue(null);
+    await expect(resumeAgreement(tx, 'sub-missing')).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_NOT_FOUND',
     });
   });
 });
