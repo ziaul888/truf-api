@@ -1,3 +1,4 @@
+import { filterWhere } from '../common/filter-values.js';
 import { Injectable } from '@nestjs/common';
 import type { Paginated } from '../common/schemas.js';
 import type {
@@ -88,10 +89,10 @@ export class SlotEventsService {
   }: ListSlotEventsQuery): Promise<Paginated<SlotEventListDto>> {
     if (from && to) assertRange(from, to, MAX_EVENT_DAYS);
     const where: Prisma.SlotEventWhereInput = {
-      ...(groundId && { groundId }),
+      ...(groundId && { groundId: filterWhere(groundId) }),
       ...(from && to && { date: { gte: toDbDate(from), lte: toDbDate(to) } }),
-      ...(action && { action }),
-      ...(userId && { userId }),
+      ...(action && { action: filterWhere(action) }),
+      ...(userId && { userId: filterWhere(userId) }),
     };
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.slotEvent.findMany({

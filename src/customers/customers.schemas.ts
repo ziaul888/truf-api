@@ -1,3 +1,4 @@
+import { csvFilter } from '../common/filter-values.js';
 import { z } from 'zod';
 import { OptionalEmailSchema } from '../auth/auth.schemas.js';
 import { PaginationSchema } from '../common/schemas.js';
@@ -34,7 +35,7 @@ export const CUSTOMER_SORTS = [
 
 export const ListCustomersQuerySchema = PaginationSchema.extend({
   search: z.string().trim().max(100).optional(),
-  tag: oneOf(CUSTOMER_TAGS, 'Tag').optional(),
+  tag: csvFilter(oneOf(CUSTOMER_TAGS, 'Tag')),
   hasDue: z
     .enum(['true', 'false'])
     .transform((v) => v === 'true')

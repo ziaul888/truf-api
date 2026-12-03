@@ -491,6 +491,110 @@ describe('Turf owner setup and operations', () => {
     await get('/booking-events', legacyOwner).expect(200);
   });
 
+  it('combines mobile filters in one tenant-scoped paginated query', async () => {
+    const owner = await signInOwner();
+    await put('/settings/venue', owner, venue).expect(200);
+    const ids: string[] = [];
+    const date = addDays(venueNow(new Date(), 'Asia/Dhaka').date, 3);
+    for (const name of ['North Pitch', 'South Pitch', 'East Pitch']) {
+      const result = await post('/grounds', owner, { ...ground, name }).expect(
+        201,
+      );
+      const groundId = result.body.data.id as string;
+      ids.push(groundId);
+      await post('/slots/generate', owner, {
+        groundId,
+        fromDate: date,
+        toDate: date,
+      }).expect(201);
+    }
+    const grounds = ids.slice(0, 2).join(',');
+    const slots = (
+      await get(`/operations/slots?date=${date}`, owner).expect(200)
+    ).body.data.data as {
+      id: string;
+      groundId: string;
+    }[];
+    const north = slots.find((slot) => slot.groundId === ids[0])!;
+    const south = slots.find((slot) => slot.groundId === ids[1])!;
+    await post(`/operations/slots/${north.id}/block`, owner, {
+      reason: 'maintenance',
+    }).expect(200);
+    await post(`/operations/slots/${south.id}/block`, owner, {
+      reason: 'reserved',
+    }).expect(200);
+    const scope = `groundId=${grounds}`;
+    const blocked = (
+      await get(
+        `/operations/slots?date=${date}&${scope}&states=blocked,past&reason=maintenance,reserved&limit=1&page=2`,
+        owner,
+      ).expect(200)
+    ).body.data;
+    expect(blocked).toMatchObject({
+      total: 2,
+      page: 2,
+      data: [{ id: south.id }],
+    });
+    const mixed = (
+      await get(
+        `/operations/slots?date=${date}&${scope}&states=available,blocked`,
+        owner,
+      ).expect(200)
+    ).body.data;
+    expect(mixed.total).toBe(4);
+    const calendar = (
+      await get(
+        `/operations/slots/calendar?from=${date}&to=${date}&${scope}`,
+        owner,
+      ).expect(200)
+    ).body.data;
+    expect(
+      calendar.totals.map((row: { groundId: string }) => row.groundId).sort(),
+    ).toEqual(ids.slice(0, 2).sort());
+    const events = (
+      await get(`/slot-events?${scope}&action=block,unblock`, owner).expect(200)
+    ).body.data;
+    expect(events.total).toBe(2);
+    const bookings: string[] = [];
+    for (const [index, groundId] of ids.entries()) {
+      const slot = slots.filter((entry) => entry.groundId === groundId).at(-1)!;
+      const booking = await post('/bookings', owner, {
+        slotId: slot.id,
+        customer: { name: `Filter team ${index}`, phone: `0171122334${index}` },
+        payment: {
+          type: 'full',
+          method: 'bkash',
+          reference: `MULTIFILTER${index}`,
+        },
+      }).expect(201);
+      bookings.push(booking.body.data.id as string);
+    }
+    await post(`/bookings/${bookings[1]}/cancel`, owner, {
+      refund: true,
+      notifyCustomer: false,
+    }).expect(200);
+    const matched = (
+      await get(
+        `/bookings?${scope}&status=confirmed,cancelled&paymentStatus=paid,refunded`,
+        owner,
+      ).expect(200)
+    ).body.data;
+    expect(matched.total).toBe(2);
+    expect(
+      matched.data.map((entry: { id: string }) => entry.id).sort(),
+    ).toEqual(bookings.slice(0, 2).sort());
+    const refunds = (
+      await get(
+        `/bookings/refunds?${scope}&method=bkash,nagad&status=due`,
+        owner,
+      ).expect(200)
+    ).body.data;
+    expect(refunds).toMatchObject({ total: 1, data: [{ id: bookings[1] }] });
+    await get('/customers?tag=new,regular', owner).expect(200);
+    await get('/operations/slots?states=available,invalid', owner).expect(400);
+    await get('/bookings?status=confirmed,invalid', owner).expect(400);
+  });
+
   it('isolates ground and slot writes, previews without saving, and avoids duplicates', async () => {
     await put('/settings/venue', cookieA, venue).expect(200);
     await put('/settings/venue', cookieB, {

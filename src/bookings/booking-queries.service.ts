@@ -1,3 +1,4 @@
+import { filterValues, filterWhere } from '../common/filter-values.js';
 import { assertBalanceSubmission, publicBalanceOf } from './booking-balance.js';
 import type { WalletBalanceInput } from './bookings.schemas.js';
 import { env } from '../config/env.js';
@@ -71,7 +72,7 @@ export class BookingQueriesService {
     };
     const where: Prisma.BookingWhereInput = {
       ...base,
-      ...(q.status && { status: q.status }),
+      ...(q.status && { status: filterWhere(q.status) }),
     };
     const orderBy: Prisma.BookingOrderByWithRelationInput[] =
       q.sort === 'slot'
@@ -119,7 +120,8 @@ export class BookingQueriesService {
   async refunds(
     q: ListRefundBookingsQuery,
   ): Promise<Paginated<RefundBookingDto>> {
-    const { status, method, ...filters } = q;
+    const { status, method: methods, ...filters } = q;
+    const method = filterWhere(methods);
     const refunded: Prisma.PaymentWhereInput = {
       deletedAt: null,
       status: 'refunded',
@@ -164,10 +166,11 @@ export class BookingQueriesService {
     };
   }
 
-  private async owingIds(filter: DueFilter): Promise<string[]> {
+  private async owingIds(filter: DueFilter | DueFilter[]): Promise<string[]> {
     const now = venueNow();
+    const due = filterValues(filter);
     return (await loadOwing(this.prisma))
-      .filter((b) => matchesDue(b, filter, now))
+      .filter((b) => due.some((value) => matchesDue(b, value, now)))
       .map((b) => b.id);
   }
 
@@ -346,8 +349,8 @@ function listWhere(q: ListBookingsQuery): Prisma.BookingWhereInput {
   const search = q.search;
   return {
     deletedAt: null,
-    ...(q.paymentStatus && { paymentStatus: q.paymentStatus }),
-    ...(q.groundId && { groundId: q.groundId }),
+    ...(q.paymentStatus && { paymentStatus: filterWhere(q.paymentStatus) }),
+    ...(q.groundId && { groundId: filterWhere(q.groundId) }),
     ...(q.customerId && { customerId: q.customerId }),
     ...(q.from &&
       q.to && {

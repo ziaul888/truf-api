@@ -1,3 +1,4 @@
+import { filterWhere } from '../common/filter-values.js';
 import { displaySlotPrice, priceSlots } from './slot-discounts.js';
 import { Injectable } from '@nestjs/common';
 import type { Prisma, SlotStatus } from '../generated/prisma/client.js';
@@ -98,7 +99,10 @@ export async function slotCalendar(
   { from, to, groundId }: CalendarQuery,
 ): Promise<Calendar> {
   assertRange(from, to, MAX_CALENDAR_DAYS);
-  const base: Prisma.SlotWhereInput = { groundId, ...dateWhere(from, to) };
+  const base: Prisma.SlotWhereInput = {
+    groundId: filterWhere(groundId),
+    ...dateWhere(from, to),
+  };
   const [rows, counts] = await db.$transaction([
     db.slot.findMany({
       where: { ...base, status: { in: ['held', 'booked', 'blocked'] } },

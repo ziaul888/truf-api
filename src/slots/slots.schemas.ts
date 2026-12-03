@@ -1,3 +1,4 @@
+import { csvFilter } from '../common/filter-values.js';
 import { z } from 'zod';
 import { PaginationSchema } from '../common/schemas.js';
 import { PhoneSchema } from '../customers/customers.schemas.js';
@@ -51,12 +52,14 @@ export const PublicSlotsQuerySchema = z
 export type PublicSlotsQuery = z.infer<typeof PublicSlotsQuerySchema>;
 
 export const ListSlotsQuerySchema = PaginationSchema.extend({
-  groundId: z.uuid('Invalid ground id').optional(),
+  groundId: csvFilter(z.uuid('Invalid ground id')),
   ...dateFields,
   status: oneOf(SLOT_STATUSES, 'Status').optional(),
+  /** Display statuses include past slots whose stored status is available. */
+  states: csvFilter(z.enum([...SLOT_STATUSES, 'past'])),
   /** Filter by the slot's start in the venue's timezone. */
   schedule: z.enum(['upcoming', 'started']).optional(),
-  reason: oneOf(BLOCK_REASONS, 'Reason').optional(),
+  reason: csvFilter(oneOf(BLOCK_REASONS, 'Reason')),
   /** `?openDaysOnly=true` leaves out days the ground doesn't open (the booking form). Needs `groundId` and dates. */
   openDaysOnly: z
     .enum(['true', 'false'])
@@ -64,17 +67,22 @@ export const ListSlotsQuerySchema = PaginationSchema.extend({
     .optional(),
 })
   .refine(oneDateForm, dateFormRule)
-  .refine((v) => !v.openDaysOnly || Boolean(v.groundId && (v.date || v.from)), {
-    path: ['openDaysOnly'],
-    message: 'openDaysOnly needs a groundId and a date or range',
-  })
+  .refine(
+    (v) =>
+      !v.openDaysOnly ||
+      Boolean(typeof v.groundId === 'string' && (v.date || v.from)),
+    {
+      path: ['openDaysOnly'],
+      message: 'openDaysOnly needs a groundId and a date or range',
+    },
+  )
   .transform(toRange);
 export type ListSlotsQuery = z.infer<typeof ListSlotsQuerySchema>;
 
 export const CalendarQuerySchema = z.object({
   from: isoDate,
   to: isoDate,
-  groundId: z.uuid('Invalid ground id').optional(),
+  groundId: csvFilter(z.uuid('Invalid ground id')),
 });
 export type CalendarQuery = z.infer<typeof CalendarQuerySchema>;
 
@@ -184,11 +192,11 @@ export const SLOT_EVENT_ACTIONS = [
 ] as const;
 
 export const ListSlotEventsQuerySchema = PaginationSchema.extend({
-  groundId: z.uuid('Invalid ground id').optional(),
+  groundId: csvFilter(z.uuid('Invalid ground id')),
   from: isoDate.optional(),
   to: isoDate.optional(),
-  action: oneOf(SLOT_EVENT_ACTIONS, 'Action').optional(),
-  userId: z.uuid('Invalid user id').optional(),
+  action: csvFilter(oneOf(SLOT_EVENT_ACTIONS, 'Action')),
+  userId: csvFilter(z.uuid('Invalid user id')),
 }).refine((v) => (v.from === undefined) === (v.to === undefined), {
   path: ['from'],
   message: 'Send both from and to',

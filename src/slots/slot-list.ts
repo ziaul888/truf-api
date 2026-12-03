@@ -1,3 +1,4 @@
+import { filterValues, filterWhere } from '../common/filter-values.js';
 import { displaySlotPrice, priceSlots } from './slot-discounts.js';
 import type { Prisma, SlotStatus } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
@@ -69,21 +70,32 @@ export async function listAdminSlots(
     status,
     reason,
     schedule,
+    states,
     openDaysOnly,
   }: ListSlotsQuery,
 ) {
   if (from && to) assertRange(from, to, MAX_LIST_DAYS);
-  const base: Prisma.SlotWhereInput = { groundId, ...dateWhere(from, to) };
+  const base: Prisma.SlotWhereInput = {
+    groundId: filterWhere(groundId),
+    ...dateWhere(from, to),
+  };
   const now = venueNow();
   const started = startedBy(now);
   const where: Prisma.SlotWhereInput = {
     ...base,
     ...(status && { status }),
-    ...(reason && { blockReason: reason }),
+    ...(reason && { blockReason: filterWhere(reason) }),
+    ...(states && {
+      OR: filterValues(states).map((state): Prisma.SlotWhereInput => {
+        if (state === 'past') return { status: 'available', AND: started };
+        if (state === 'available') return { status: 'available', NOT: started };
+        return { status: state };
+      }),
+    }),
     ...(schedule === 'started' && { AND: started }),
     ...(schedule === 'upcoming' && { NOT: started }),
     ...(openDaysOnly &&
-      groundId &&
+      typeof groundId === 'string' &&
       from &&
       to &&
       (await openDatesWhere(db, groundId, from, to))),

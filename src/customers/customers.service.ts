@@ -1,3 +1,4 @@
+import { filterValues } from '../common/filter-values.js';
 import { Injectable } from '@nestjs/common';
 import {
   BOOKING_INCLUDE,
@@ -89,6 +90,7 @@ export class CustomersService {
     });
     const all = rows.map(toCustomerDto);
     const term = search?.toLowerCase();
+    const tags = tag ? filterValues(tag) : [];
     const matches = all
       .filter(
         (c) =>
@@ -97,7 +99,7 @@ export class CustomersService {
             v.toLowerCase().includes(term),
           ),
       )
-      .filter((c) => !tag || c.tag === tag)
+      .filter((c) => !tags.length || tags.includes(c.tag))
       .filter((c) => hasDue === undefined || c.dueAmount > 0 === hasDue)
       .sort((a, b) =>
         SORTS[sort](a) < SORTS[sort](b)

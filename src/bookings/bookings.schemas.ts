@@ -1,3 +1,4 @@
+import { csvFilter } from '../common/filter-values.js';
 import { z } from 'zod';
 import { OptionalEmailSchema } from '../auth/auth.schemas.js';
 import { PaginationSchema } from '../common/schemas.js';
@@ -237,9 +238,9 @@ export const BookingTokenQuerySchema = z.object({
 export type BookingTokenQuery = z.infer<typeof BookingTokenQuerySchema>;
 
 export const ListBookingsQuerySchema = PaginationSchema.extend({
-  status: oneOf(BOOKING_STATUSES, 'Status').optional(),
-  paymentStatus: oneOf(BOOKING_PAYMENT_STATUSES, 'Payment status').optional(),
-  groundId: z.uuid('Invalid ground id').optional(),
+  status: csvFilter(oneOf(BOOKING_STATUSES, 'Status')),
+  paymentStatus: csvFilter(oneOf(BOOKING_PAYMENT_STATUSES, 'Payment status')),
+  groundId: csvFilter(z.uuid('Invalid ground id')),
   customerId: z.uuid('Invalid customer id').optional(),
   from: isoDate.optional(),
   to: isoDate.optional(),
@@ -247,7 +248,7 @@ export const ListBookingsQuerySchema = PaginationSchema.extend({
   search: z.string().trim().max(100).optional(),
   sort: oneOf(['slot', 'created'] as const, 'Sort').default('created'),
   /** Money due: `overdue` (past its due date, or the slot started), `today` (due date today), or `any`. */
-  due: oneOf(DUE_FILTERS, 'Due').optional(),
+  due: csvFilter(oneOf(DUE_FILTERS, 'Due')),
   /** `true`: cancelled bookings with a bKash / Nagad refund staff have not yet sent. */
   refundDue: z
     .enum(['true'])
