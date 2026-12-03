@@ -128,4 +128,12 @@ export class PlatformBillingController {
   ) {
     return this.receipts.record(actor, id, input);
   }
+  @Post('invoices/:id/void-plan-change') @HttpCode(200) voidPlanChange(
+    @CurrentPlatformActor() actor: PlatformActor,
+    @Param(new ZodValidationPipe(IdParamSchema)) { id }: IdParam,
+    @Body(new ZodValidationPipe(RequestIdSchema))
+    { requestId }: { requestId: string },
+  ) {
+    return this.receipts.voidPlanChange(actor, id, requestId);
+  }
 }

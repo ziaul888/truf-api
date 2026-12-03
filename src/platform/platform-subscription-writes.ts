@@ -8,12 +8,13 @@ import {
   trialEndDate,
 } from './platform-billing-dates.js';
 import { createPlatformInvoice } from './platform-invoice-builder.js';
+import { settleSubscriptionInvoice } from './platform-billing-settlement.js';
 import type {
   CreateSubscription,
   IssueRenewal,
   CancelSubscription,
 } from './platform-billing.schemas.js';
-async function availablePlan(tx: PlatformTx, id: string) {
+export async function availablePlan(tx: PlatformTx, id: string) {
   const row = await tx.platformPlanVersion.findFirst({
     where: { planId: id, plan: { isActive: true } },
     include: { plan: { select: { name: true } } },
@@ -78,6 +79,17 @@ async function storeAgreement(
   const version = await availablePlan(tx, input.planId);
   const anchorDate = toDbDate(input.startDate);
   const trialEndsOn = trialEndDate(anchorDate, version.trialDays);
+  const previous = await tx.platformSubscription.findFirst({
+    where: { tenantId, status: 'cancelled', creditBalance: { gt: 0 } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { id: true, creditBalance: true },
+  });
+  if (previous) {
+    await tx.platformSubscription.update({
+      where: { id: previous.id },
+      data: { creditBalance: 0 },
+    });
+  }
   return tx.platformSubscription.create({
     data: {
       tenantId,
@@ -91,6 +103,7 @@ async function storeAgreement(
           : version.yearlyAmount,
       anchorDate,
       trialEndsOn,
+      creditBalance: previous?.creditBalance ?? 0,
       status: trialEndsOn ? 'active' : 'pending',
     },
   });
@@ -106,6 +119,7 @@ export async function createAgreement(
   const invoice = sub.trialEndsOn
     ? null
     : await createPlatformInvoice(tx, sub, 0, input.dueOn);
+  if (invoice?.status === 'paid') await settleSubscriptionInvoice(tx, invoice);
   return {
     targetId: sub.id,
     tenantId,
@@ -155,6 +169,7 @@ export async function issueRenewal(
     );
   const index = await renewalPeriod(tx, id);
   const invoice = await createPlatformInvoice(tx, sub, index, input.dueOn);
+  if (invoice.status === 'paid') await settleSubscriptionInvoice(tx, invoice);
   return {
     targetId: invoice.id,
     tenantId: sub.tenantId,

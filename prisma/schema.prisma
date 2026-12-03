@@ -313,28 +313,28 @@ model TenantMembership {
 /// Public turf-owner applications. Password hashes are cleared after review.
 /// Pending email and handle uniqueness are enforced by partial indexes in the owner-application migration.
 model OwnerApplication {
-  id              String                   @id @default(uuid())
-  requestId       String                   @unique
-  inputHash       String
-  turfName        String
-  slug            String
-  logoDataUrl     String?
-  ownerName       String
-  ownerEmail      String
-  passwordHash    String?
-  timezone        String                   @default("Asia/Dhaka")
-  currency        String                   @default("bdt")
-  planVersionId   String?
-  billingInterval PlatformBillingInterval?
-  paymentMethod   PlatformReceiptMethod?
+  id               String                   @id @default(uuid())
+  requestId        String                   @unique
+  inputHash        String
+  turfName         String
+  slug             String
+  logoDataUrl      String?
+  ownerName        String
+  ownerEmail       String
+  passwordHash     String?
+  timezone         String                   @default("Asia/Dhaka")
+  currency         String                   @default("bdt")
+  planVersionId    String?
+  billingInterval  PlatformBillingInterval?
+  paymentMethod    PlatformReceiptMethod?
   paymentReference String?
-  paymentDate     DateTime?                @db.Date
-  status          OwnerApplicationStatus   @default(pending)
-  reviewedAt      DateTime?
-  reviewedById    String?
-  tenantId        String?                  @unique
-  createdAt       DateTime                 @default(now())
-  updatedAt       DateTime                 @updatedAt
+  paymentDate      DateTime?                @db.Date
+  status           OwnerApplicationStatus   @default(pending)
+  reviewedAt       DateTime?
+  reviewedById     String?
+  tenantId         String?                  @unique
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
 
   reviewedBy  User?                @relation("OwnerApplicationReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
   tenant      Tenant?              @relation(fields: [tenantId], references: [id], onDelete: Restrict)
@@ -849,6 +849,7 @@ enum PlatformAuditAction {
   subscription_created
   invoice_issued
   invoice_paid
+  invoice_voided
   subscription_cancelled
   owner_invited
   owner_activated
@@ -883,6 +884,7 @@ model PlatformPlanVersion {
   createdAt         DateTime               @default(now())
   plan              PlatformPlan           @relation(fields: [planId], references: [id], onDelete: Restrict)
   subscriptions     PlatformSubscription[]
+  changeInvoices    PlatformInvoice[]
   ownerApplications OwnerApplication[]
 
   @@unique([planId, version])
@@ -897,6 +899,7 @@ model PlatformSubscription {
   interval          PlatformBillingInterval
   currency          String
   amount            Int
+  creditBalance     Int                       @default(0)
   anchorDate        DateTime                  @db.Date
   paidThrough       DateTime?                 @db.Date
   trialEndsOn       DateTime?                 @db.Date
@@ -917,23 +920,27 @@ model PlatformSubscription {
 /// One issued invoice per agreement and valid periods/amounts:
 /// partial index and CHECK in 20261117120000_platform_onboarding_billing.
 model PlatformInvoice {
-  id             String                  @id @default(uuid())
-  number         String                  @unique
-  tenantId       String
-  subscriptionId String
-  periodIndex    Int
-  periodStart    DateTime                @db.Date
-  periodEnd      DateTime                @db.Date
-  dueOn          DateTime                @db.Date
-  planName       String
-  interval       PlatformBillingInterval
-  currency       String
-  amount         Int
-  status         PlatformInvoiceState    @default(issued)
-  createdAt      DateTime                @default(now())
-  subscription   PlatformSubscription    @relation(fields: [subscriptionId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  tenant         Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  receipt        PlatformReceipt?
+  id              String                  @id @default(uuid())
+  number          String                  @unique
+  tenantId        String
+  subscriptionId  String
+  periodIndex     Int
+  periodStart     DateTime                @db.Date
+  periodEnd       DateTime                @db.Date
+  dueOn           DateTime                @db.Date
+  planName        String
+  interval        PlatformBillingInterval
+  currency        String
+  amount          Int
+  creditApplied   Int                     @default(0)
+  changeCredit    Int                     @default(0)
+  changeVersionId String?
+  status          PlatformInvoiceState    @default(issued)
+  createdAt       DateTime                @default(now())
+  subscription    PlatformSubscription    @relation(fields: [subscriptionId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  tenant          Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  receipt         PlatformReceipt?
+  changeVersion   PlatformPlanVersion?    @relation(fields: [changeVersionId], references: [id], onDelete: Restrict)
 
   @@unique([subscriptionId, periodIndex])
   @@unique([id, tenantId])
@@ -1011,15 +1018,15 @@ enum WebPushAudience {
 
 /// Kept in the public schema, with the empty tenant ID reserved for the legacy venue.
 model WebPushSubscription {
-  id        String          @id @default(uuid())
-  tenantId  String
-  audience  WebPushAudience
-  userId    String
-  version   String
-  endpoint  String
-  auth      String
-  p256dh    String
-  enabledAt DateTime        @default(now())
+  id         String            @id @default(uuid())
+  tenantId   String
+  audience   WebPushAudience
+  userId     String
+  version    String
+  endpoint   String
+  auth       String
+  p256dh     String
+  enabledAt  DateTime          @default(now())
   deliveries WebPushDelivery[]
 
   @@unique([tenantId, audience, endpoint])

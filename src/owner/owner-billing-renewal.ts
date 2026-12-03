@@ -20,6 +20,7 @@ type RenewalSubscription = Pick<
   | 'id'
   | 'interval'
   | 'amount'
+  | 'creditBalance'
   | 'currency'
   | 'anchorDate'
   | 'paidThrough'
@@ -43,13 +44,15 @@ export async function ownerRenewalQuote(
   const period = billingPeriod(sub.anchorDate, sub.interval, periodIndex);
   if (period.start.getTime() !== sub.paidThrough?.getTime()) return null;
   const today = billingToday();
+  const creditApplied = Math.min(sub.amount, sub.creditBalance);
   return {
     subscriptionId: sub.id,
     periodIndex,
     periodStart: billingDate(period.start),
     periodEnd: billingDate(period.end),
     dueOn: billingDate(period.start > today ? period.start : today),
-    amount: sub.amount,
+    amount: sub.amount - creditApplied,
+    ...(creditApplied > 0 && { creditApplied }),
     currency: sub.currency,
   };
 }

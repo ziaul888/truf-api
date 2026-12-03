@@ -4,6 +4,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import type { PlatformTx } from './platform-command.js';
 import { billingToday } from './platform-billing-dates.js';
 import type { RecordReceipt } from './platform-billing.schemas.js';
+import { settleSubscriptionInvoice } from './platform-billing-settlement.js';
 export const normalizedReceiptReference = (value: string) =>
   value.normalize('NFKC').replace(/\s+/g, '').toUpperCase();
 export async function payableInvoice(
@@ -58,6 +59,18 @@ function validatePaymentPeriod(invoice: Payable, input: RecordReceipt) {
       400,
       'PAYMENT_DATE_IN_FUTURE',
     );
+  if (invoice.changeVersionId) {
+    if (
+      invoice.creditApplied &&
+      toDbDate(input.receivedOn).getTime() !== invoice.dueOn.getTime()
+    )
+      throw new AppError(
+        'The payment date must match the date of the plan change quote when credit is applied',
+        409,
+        'PLAN_CHANGE_QUOTE_EXPIRED',
+      );
+    return;
+  }
   const expected = sub.paidThrough ?? sub.anchorDate;
   if (invoice.periodStart.getTime() !== expected.getTime())
     throw new AppError(
@@ -95,9 +108,6 @@ export async function storeReceipt(
       recordedById: actorId,
     },
   });
-  await tx.platformSubscription.update({
-    where: { id: invoice.subscriptionId },
-    data: { status: 'active', paidThrough: invoice.periodEnd },
-  });
+  await settleSubscriptionInvoice(tx, invoice);
   return receipt;
 }

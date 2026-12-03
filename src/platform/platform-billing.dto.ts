@@ -47,6 +47,7 @@ export const subscriptionSelect = {
   interval: true,
   currency: true,
   amount: true,
+  creditBalance: true,
   anchorDate: true,
   paidThrough: true,
   trialEndsOn: true,
@@ -73,6 +74,7 @@ export function toSubscriptionDto(
     interval: row.interval,
     currency: row.currency,
     amount: row.amount,
+    creditBalance: row.creditBalance,
     startDate: billingDate(row.anchorDate),
     paidThrough: row.paidThrough ? billingDate(row.paidThrough) : null,
     trialEndsOn: row.trialEndsOn ? billingDate(row.trialEndsOn) : null,
@@ -102,6 +104,8 @@ export const invoiceSelect = {
   interval: true,
   currency: true,
   amount: true,
+  creditApplied: true,
+  changeVersionId: true,
   status: true,
   createdAt: true,
   tenant: { select: { id: true, name: true, slug: true } },
@@ -135,6 +139,8 @@ export function toInvoiceDto(
     interval: row.interval,
     currency: row.currency,
     amount: row.amount,
+    creditApplied: row.creditApplied,
+    planChange: !!row.changeVersionId,
     status:
       row.status === 'issued' && row.dueOn < billingToday()
         ? 'overdue'

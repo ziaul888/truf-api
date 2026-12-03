@@ -18,6 +18,7 @@ import {
 import { invitationCases } from './owner-activation/invitation-cases.js';
 import { sessionCases } from './owner-activation/session-cases.js';
 import { ownerBillingCases } from './owner-activation/billing-cases.js';
+import { ownerPlanChangeCases } from './owner-activation/plan-change-cases.js';
 describe('Owner activation and account boundary', () => {
   let db: PrismaService,
     app: INestApplication<Server>,
@@ -64,4 +65,5 @@ describe('Owner activation and account boundary', () => {
   invitationCases(() => state);
   sessionCases(() => state);
   ownerBillingCases(() => state);
+  ownerPlanChangeCases(() => state);
 });
