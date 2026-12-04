@@ -22,7 +22,11 @@ function paidStateFilter(
         trialEndsOn: { gt: today },
       };
     case 'trial_ended':
-      return { status: 'active', trialEndsOn: { lte: today } };
+      return {
+        status: 'active',
+        cancelAtPeriodEnd: false,
+        trialEndsOn: { lte: today },
+      };
     case 'active':
       return {
         status: 'active',
@@ -52,6 +56,11 @@ function stateFilter(
           status: 'active',
           cancelAtPeriodEnd: true,
           paidThrough: { lte: today },
+        },
+        {
+          status: 'active',
+          cancelAtPeriodEnd: true,
+          trialEndsOn: { lte: today },
         },
       ],
     };

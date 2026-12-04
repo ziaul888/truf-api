@@ -35,6 +35,13 @@ export async function ownerRenewalQuote(
   sub: RenewalSubscription,
 ) {
   if (!isRenewableSubscription(sub)) return null;
+  // A trial never renews through the owner endpoint. Trial plans are
+  // always free (amount 0, enforced by the billing CHECKs), so a period-0
+  // renewal invoice would be ৳0 with no credit behind it: either it
+  // auto-settles and extends free access indefinitely, or the insert fails
+  // the invoice CHECK (amount > 0 or creditApplied > 0). The owner route
+  // from a trial to paid is a plan change to Pro, never a free renewal.
+  if (isTrialRenewalSubscription(sub)) return null;
   const previous = await tx.platformInvoice.findFirst({
     where: { subscriptionId: sub.id, status: { in: ['issued', 'paid'] } },
     orderBy: { periodIndex: 'desc' },
@@ -46,11 +53,7 @@ export async function ownerRenewalQuote(
     if (period.start.getTime() !== sub.paidThrough?.getTime()) return null;
     return renewalQuote(sub, periodIndex);
   }
-  // Trial subscriptions have no paid invoice yet: the first invoice is
-  // period 0. An already-issued period-0 invoice means there is nothing
-  // new to quote until it is paid or voided.
-  if (!isTrialRenewalSubscription(sub) || previous) return null;
-  return renewalQuote(sub, 0);
+  return null;
 }
 
 function renewalQuote(sub: RenewalSubscription, periodIndex: number) {
@@ -75,7 +78,12 @@ export async function renewOwnerSubscription(
   actorId: string,
   input: OwnerRenewal,
 ) {
-  if (!sub || sub.id !== input.subscriptionId || !isRenewableSubscription(sub))
+  if (
+    !sub ||
+    sub.id !== input.subscriptionId ||
+    !isRenewableSubscription(sub) ||
+    isTrialRenewalSubscription(sub)
+  )
     throw renewalUnavailable();
   const existing = await tx.platformInvoice.findUnique({
     where: {

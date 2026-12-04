@@ -46,6 +46,7 @@ function mockTx() {
   return {
     platformSubscription: {
       findUnique: vi.fn(),
+      findFirst: vi.fn().mockResolvedValue(null),
       update: vi.fn().mockResolvedValue({}),
     },
     platformInvoice: {
@@ -56,6 +57,7 @@ function mockTx() {
   } as unknown as PlatformTx & {
     platformSubscription: {
       findUnique: ReturnType<typeof vi.fn>;
+      findFirst: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
     };
     platformInvoice: {
@@ -340,6 +342,23 @@ describe('subscription resume', () => {
       data: { status: 'active' },
     });
     expect(tx.platformInvoice.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects resuming a cancelled trial when the tenant already has a current subscription', async () => {
+    const tx = mockTx();
+    const sub = cancelledTrialSub();
+    tx.platformSubscription.findUnique.mockResolvedValue(sub);
+    // e.g. a fresh Pro agreement assigned after the legacy cancel: restoring
+    // the old row would violate the one-current-agreement index, so the
+    // resume must 409 instead of failing on the constraint.
+    tx.platformSubscription.findFirst.mockResolvedValue({
+      id: 'sub-pro',
+      status: 'pending',
+    });
+    await expect(resumeAgreement(tx, sub.id)).rejects.toMatchObject({
+      code: 'CURRENT_SUBSCRIPTION_EXISTS',
+    });
+    expect(tx.platformSubscription.update).not.toHaveBeenCalled();
   });
 
   it('rejects resuming a subscription that is already active', async () => {

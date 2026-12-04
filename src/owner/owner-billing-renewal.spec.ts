@@ -3,7 +3,11 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { Prisma } from '../generated/prisma/client.js';
-import { billingDate, billingPeriod, billingToday } from '../platform/platform-billing-dates.js';
+import {
+  billingDate,
+  billingPeriod,
+  billingToday,
+} from '../platform/platform-billing-dates.js';
 import {
   ownerRenewalQuote,
   renewOwnerSubscription,
@@ -23,7 +27,9 @@ function trialSub() {
   return {
     id: 'sub-trial',
     interval: 'monthly' as const,
-    amount: 100000,
+    // A real trial plan is always free: the billing CHECKs enforce
+    // amount 0 for trial subscriptions, and a paid plan amount > 0.
+    amount: 0,
     creditBalance: 0,
     currency: 'bdt',
     anchorDate: today(),
@@ -39,6 +45,7 @@ function paidSub() {
   return {
     ...sub,
     id: 'sub-paid',
+    amount: 100000,
     paidThrough: billingPeriod(sub.anchorDate, 'monthly', 1).start,
     trialEndsOn: null,
   };
@@ -93,21 +100,11 @@ describe('owner trial renewal', () => {
     ).toBe(false);
   });
 
-  it('quotes period 0 for a trialing subscription with no invoice yet', async () => {
+  it('quotes nothing for a trialing subscription: trials go to paid via plan change, never a ৳0 renewal', async () => {
     const tx = mockTx();
     const sub = trialSub();
     tx.platformInvoice.findFirst.mockResolvedValue(null);
-    const quote = await ownerRenewalQuote(tx, sub);
-    const period = billingPeriod(sub.anchorDate, 'monthly', 0);
-    expect(quote).toEqual({
-      subscriptionId: sub.id,
-      periodIndex: 0,
-      periodStart: billingDate(period.start),
-      periodEnd: billingDate(period.end),
-      dueOn: billingDate(today()),
-      amount: 100000,
-      currency: 'bdt',
-    });
+    expect(await ownerRenewalQuote(tx, sub)).toBeNull();
   });
 
   it('quotes nothing for a trial while its period-0 invoice is still open', async () => {
@@ -147,37 +144,23 @@ describe('owner trial renewal', () => {
     });
   });
 
-  it('issues the period-0 first invoice when a trial owner renews', async () => {
+  it('rejects renewing a trial subscription instead of issuing a ৳0 period-0 invoice', async () => {
     const tx = mockTx();
     const sub = trialSub();
     tx.platformSubscription.findUnique.mockResolvedValue(sub);
     tx.platformInvoice.findFirst.mockResolvedValue(null);
     tx.platformInvoice.findUnique.mockResolvedValue(null);
-    const invoice = {
-      id: 'inv-0',
-      subscriptionId: sub.id,
-      periodIndex: 0,
-      periodStart: sub.anchorDate,
-      periodEnd: daysFromToday(30),
-      amount: sub.amount,
-      status: 'issued',
-    };
-    tx.platformInvoice.create.mockResolvedValue(invoice);
-    tx.platformInvoice.findUniqueOrThrow.mockResolvedValue(invoice);
-    const result = await renewOwnerSubscription(tx, sub, 'actor-1', {
-      subscriptionId: sub.id,
-      periodIndex: 0,
-    });
-    expect(result).toMatchObject({ id: 'inv-0', periodIndex: 0 });
-    expect(tx.platformInvoice.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ periodIndex: 0 }),
+    await expect(
+      renewOwnerSubscription(tx, sub, 'actor-1', {
+        subscriptionId: sub.id,
+        periodIndex: 0,
       }),
-    );
-    expect(tx.platformAuditEvent.create).toHaveBeenCalledTimes(1);
+    ).rejects.toMatchObject({ code: 'SUBSCRIPTION_NOT_RENEWABLE' });
+    expect(tx.platformInvoice.create).not.toHaveBeenCalled();
+    expect(tx.platformAuditEvent.create).not.toHaveBeenCalled();
   });
 
-  it('replays an already-issued period-0 invoice instead of creating another', async () => {
+  it('rejects replaying a period-0 invoice for a trial subscription', async () => {
     const tx = mockTx();
     const sub = trialSub();
     const invoice = {
@@ -187,11 +170,12 @@ describe('owner trial renewal', () => {
       status: 'issued',
     };
     tx.platformInvoice.findUnique.mockResolvedValue(invoice);
-    const result = await renewOwnerSubscription(tx, sub, 'actor-1', {
-      subscriptionId: sub.id,
-      periodIndex: 0,
-    });
-    expect(result).toBe(invoice);
+    await expect(
+      renewOwnerSubscription(tx, sub, 'actor-1', {
+        subscriptionId: sub.id,
+        periodIndex: 0,
+      }),
+    ).rejects.toMatchObject({ code: 'SUBSCRIPTION_NOT_RENEWABLE' });
     expect(tx.platformInvoice.create).not.toHaveBeenCalled();
     expect(tx.platformAuditEvent.create).not.toHaveBeenCalled();
   });

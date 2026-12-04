@@ -224,6 +224,19 @@ export async function resumeAgreement(tx: PlatformTx, id: string) {
       409,
       'SUBSCRIPTION_EXPIRED',
     );
+  // A replacement agreement may already exist for the tenant (e.g. a fresh
+  // Pro agreement assigned after the legacy cancel). Restoring this row
+  // would violate the one-current-agreement index, so refuse cleanly
+  // instead of failing on the constraint.
+  const current = await tx.platformSubscription.findFirst({
+    where: { tenantId: sub.tenantId, status: { not: 'cancelled' } },
+  });
+  if (current)
+    throw new AppError(
+      'This turf already has a current subscription',
+      409,
+      'CURRENT_SUBSCRIPTION_EXISTS',
+    );
   // Restore exactly the state the trial-aware cancel would have produced:
   // active with cancelAtPeriodEnd kept, so access runs to paidThrough /
   // trialEndsOn and then ends. cancelledAt / cancelReason stay as history,
